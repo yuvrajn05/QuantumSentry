@@ -54,6 +54,7 @@ package main
 import (
 	"database/sql"
 	"log"
+	"os"
 	"time"
 
 	_ "modernc.org/sqlite" // Pure-Go SQLite driver — no CGo/DLL required
@@ -63,10 +64,15 @@ import (
 var DB *sql.DB
 
 // InitDB opens (or creates) the SQLite database file and runs migrations.
-// The file is created in the working directory as quantumsentry.db.
+// The path comes from QS_DB_PATH (default ./quantumsentry.db in the working
+// directory). In Docker it points at a mounted volume so data survives restarts.
 func InitDB() {
+	dbPath := os.Getenv("QS_DB_PATH")
+	if dbPath == "" {
+		dbPath = "./quantumsentry.db"
+	}
 	var err error
-	DB, err = sql.Open("sqlite", "./quantumsentry.db")
+	DB, err = sql.Open("sqlite", dbPath)
 	if err != nil {
 		log.Fatal("Failed to open database:", err)
 	}
@@ -78,7 +84,7 @@ func InitDB() {
 
 	// Apply schema migrations (idempotent — safe to run every startup).
 	runMigrations()
-	log.Println("Database initialised: quantumsentry.db")
+	log.Println("Database initialised:", dbPath)
 }
 
 // runMigrations creates tables if they do not already exist.

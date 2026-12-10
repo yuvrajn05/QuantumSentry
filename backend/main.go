@@ -7,7 +7,7 @@
 //  1. InitDB() — open/create quantumsentry.db and run schema migrations
 //  2. initUsersTable() — seed admin/auditor/viewer from QS_*_PASSWORD env vars
 //  3. Register Gin routes (public auth routes + protected API routes)
-//  4. Listen on :8080
+//  4. Listen on :$PORT (default 8080)
 //
 // Directory layout expected at runtime:
 //
@@ -26,10 +26,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -67,9 +69,25 @@ func main() {
 	})
 
 	// ── Static files ───────────────────────────────────────────────────────
-	r.GET("/", func(c *gin.Context) { c.File("../frontend/index.html") })
-	r.GET("/script.js", func(c *gin.Context) { c.File("../frontend/script.js") })
-	r.GET("/style.css", func(c *gin.Context) { c.File("../frontend/style.css") })
+	// QS_FRONTEND_DIR overrides the dashboard location (default ../frontend).
+	frontendDir := os.Getenv("QS_FRONTEND_DIR")
+	if frontendDir == "" {
+		frontendDir = "../frontend"
+	}
+	r.GET("/", func(c *gin.Context) { c.File(filepath.Join(frontendDir, "index.html")) })
+	r.GET("/script.js", func(c *gin.Context) { c.File(filepath.Join(frontendDir, "script.js")) })
+	r.GET("/style.css", func(c *gin.Context) { c.File(filepath.Join(frontendDir, "style.css")) })
+
+	// ── Health check (public) ──────────────────────────────────────────────
+	// Used by Docker HEALTHCHECK and Kubernetes probes: 200 if the server is
+	// up and the database answers, 503 otherwise.
+	r.GET("/healthz", func(c *gin.Context) {
+		if err := DB.Ping(); err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "unhealthy", "error": "database unreachable"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	})
 
 	// ── Auth routes (public) ───────────────────────────────────────────────
 	r.POST("/auth/login", handleLogin)
@@ -219,7 +237,14 @@ func main() {
 		protected.GET("/cyber-rating", RequireRole("admin", "auditor", "viewer"), handleCyberRating)
 	} // end protected group
 
-	r.Run(":8080")
+	// PORT is the convention used by hosting platforms (Render, Fly.io, ...).
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+	if err := r.Run(":" + port); err != nil {
+		log.Fatal(err)
+	}
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
