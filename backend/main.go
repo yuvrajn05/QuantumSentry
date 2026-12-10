@@ -11,25 +11,30 @@
 //
 // Directory layout expected at runtime:
 //
-//	backend/          ← cwd when running server.exe
-//	  server.exe
+//	backend/          ← cwd when running the server
+//	  server(.exe)
 //	  quantumsentry.db  (created automatically)
 //	../scanner/
-//	  scanner.exe     ← invoked as subprocess per scan
+//	  scanner(.exe)   ← invoked as subprocess per scan (override: QS_SCANNER_PATH)
 //	../frontend/
 //	  index.html · script.js · style.css
 package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
@@ -219,14 +224,58 @@ func main() {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
+// scannerPath returns the scanner binary to run: QS_SCANNER_PATH if set,
+// otherwise ../scanner/scanner (scanner.exe on Windows).
+func scannerPath() string {
+	if p := os.Getenv("QS_SCANNER_PATH"); p != "" {
+		return p
+	}
+	if runtime.GOOS == "windows" {
+		return "../scanner/scanner.exe"
+	}
+	return "../scanner/scanner"
+}
+
+// scanTimeout bounds a single scanner run so a stuck scan cannot hold a
+// request (or a bulk-scan worker) forever.
+const scanTimeout = 20 * time.Second
+
 // runScan invokes the scanner binary for a single target and returns its CBOM JSON.
+//
+// Optional settings:
+//
+//	QS_CAPTURE_IFACE=<device>    capture interface (default: scanner auto-detects)
+//	QS_SCANNER_NO_CAPTURE=true   TLS-only scan, no packet capture privileges needed
 func runScan(target string) ([]byte, error) {
-	cmd := exec.Command("../scanner/scanner.exe", target)
+	args := []string{}
+	if iface := os.Getenv("QS_CAPTURE_IFACE"); iface != "" {
+		args = append(args, "--iface", iface)
+	}
+	if os.Getenv("QS_SCANNER_NO_CAPTURE") == "true" {
+		args = append(args, "--no-capture")
+	}
+	args = append(args, "--", target) // "--": target is never parsed as a flag
+
+	ctx, cancel := context.WithTimeout(context.Background(), scanTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, scannerPath(), args...)
 	var out, stderr bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return nil, err
+		if ctx.Err() == context.DeadlineExceeded {
+			return nil, fmt.Errorf("scan timed out after %s", scanTimeout)
+		}
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return nil, fmt.Errorf("scanner failed: %s", msg)
+		}
+		return nil, fmt.Errorf("scanner failed: %w", err)
+	}
+	// Only accept output that is a CBOM; never store garbage as a scan.
+	var meta cbomMeta
+	if err := json.Unmarshal(out.Bytes(), &meta); err != nil || meta.ScanID == "" || len(meta.Assets) == 0 {
+		return nil, errors.New("scanner returned no CBOM")
 	}
 	return out.Bytes(), nil
 }
