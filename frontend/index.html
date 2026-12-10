@@ -116,6 +116,8 @@
 
     <div class="sidebar-footer">
       <div class="sidebar-user" id="sidebarUser"></div>
+      <!-- Shown only to admin/auditor (the roles allowed to read GET /audit) -->
+      <button class="sidebar-signout sidebar-audit hidden" id="sidebarAudit" onclick="openAuditModal()">📋 Audit Log</button>
       <button class="sidebar-signout" id="sidebarSignout" onclick="doLogout()">Sign Out</button>
     </div>
   </aside>
@@ -651,6 +653,20 @@
       <button class="modal-close" onclick="closeCBOMModal()">✕</button>
     </div>
     <div id="cbomModalBody" class="modal-body"></div>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════ AUDIT LOG MODAL (admin / auditor) -->
+<div id="auditModal" class="modal-overlay hidden" onclick="closeAuditModal(event)">
+  <div class="modal-box large" onclick="event.stopPropagation()">
+    <div class="modal-header">
+      <h3>Audit Trail <span class="audit-count" id="auditCount"></span></h3>
+      <div class="audit-actions">
+        <button class="btn-secondary" id="auditCsvBtn" onclick="downloadAuditCSV()" disabled>⬇ Export CSV</button>
+        <button class="modal-close" onclick="closeAuditModal()">✕</button>
+      </div>
+    </div>
+    <div id="auditModalBody" class="modal-body"></div>
   </div>
 </div>
 

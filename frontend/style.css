@@ -152,6 +152,13 @@ input, select, textarea { font-family: inherit; }
   font-size: 12px; font-weight: 600; transition: background var(--transition);
 }
 .sidebar-signout:hover { background: rgba(255,255,255,0.22); }
+.sidebar-audit { margin-bottom: 8px; }
+
+/* Audit log modal */
+.audit-actions { display: flex; align-items: center; gap: 10px; }
+.audit-count   { font-size: 12px; font-weight: 400; color: #888; }
+.table-scroll  { max-height: 60vh; overflow: auto; }
+.audit-target  { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ── MAIN WRAP ───────────────────────────────────────────────── */
 .main-wrap { flex: 1; display: flex; flex-direction: column; overflow: hidden; }

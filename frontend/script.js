@@ -141,6 +141,8 @@ async function bootApp() {
   document.getElementById('sidebarUser').textContent  = `👤 ${uname}  [${role}]`;
   document.getElementById('headerUser').textContent   = `Welcome User: ${uname}`;
   document.getElementById('headerRole').textContent   = role.toUpperCase();
+  // The audit log is only readable by admin and auditor (see GET /audit).
+  document.getElementById('sidebarAudit').classList.toggle('hidden', !['admin', 'auditor'].includes(role));
 
   // Navigate to home
   navigate('home');
@@ -888,6 +890,75 @@ function downloadCBOMPDF() {
 function closeCBOMModal(e) {
   if (!e || e.target === document.getElementById('cbomModal'))
     document.getElementById('cbomModal').classList.add('hidden');
+}
+
+// ── Audit Log Modal (admin / auditor) ─────────────────────────────
+// Shows the latest 200 entries from GET /audit and exports them as CSV.
+let _auditEntries = [];
+
+async function openAuditModal() {
+  const body = document.getElementById('auditModalBody');
+  const csvBtn = document.getElementById('auditCsvBtn');
+  document.getElementById('auditModal').classList.remove('hidden');
+  document.getElementById('auditCount').textContent = '';
+  csvBtn.disabled = true;
+  body.innerHTML = '<p style="color:#888;padding:20px;">Loading…</p>';
+  try {
+    const data = await api('GET', '/audit');
+    _auditEntries = data.entries || [];
+  } catch (e) {
+    body.innerHTML = `<p style="color:#991B1B">Error: ${esc(e.message)}</p>`;
+    return;
+  }
+  document.getElementById('auditCount').textContent = `(latest ${_auditEntries.length})`;
+  if (!_auditEntries.length) {
+    body.innerHTML = '<p style="color:#888;padding:20px;">No audit entries yet.</p>';
+    return;
+  }
+  csvBtn.disabled = false;
+  // Every value goes through esc(): targets come from user requests, so
+  // they must never be inserted as HTML.
+  const rows = _auditEntries.map(e => `
+    <tr>
+      <td style="white-space:nowrap">${esc(new Date(e.timestamp).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'medium' }))}</td>
+      <td>${esc(e.action)}</td>
+      <td class="audit-target" title="${esc(e.target)}">${esc(e.target) || '—'}</td>
+      <td><span class="badge ${e.status === 'OK' ? 'badge-safe' : 'badge-vuln'}">${esc(e.status)}</span></td>
+      <td>${esc(e.detail)}</td>
+    </tr>`).join('');
+  body.innerHTML = `
+    <div class="table-scroll">
+      <table class="data-table">
+        <thead><tr><th>Time</th><th>Action</th><th>Target</th><th>Status</th><th>Detail</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>`;
+}
+
+function closeAuditModal(e) {
+  if (!e || e.target === document.getElementById('auditModal'))
+    document.getElementById('auditModal').classList.add('hidden');
+}
+
+// csvField quotes a value for CSV. A leading = + - @ (or tab/CR) would make
+// Excel treat the cell as a formula, so such values get a leading apostrophe.
+function csvField(v) {
+  let s = v == null ? '' : String(v);
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  return '"' + s.replace(/"/g, '""') + '"';
+}
+
+function downloadAuditCSV() {
+  if (!_auditEntries.length) return;
+  const header = ['ID', 'Timestamp', 'Action', 'Target', 'Status', 'Detail'];
+  const lines = [header.map(csvField).join(',')].concat(
+    _auditEntries.map(e => [e.id, e.timestamp, e.action, e.target, e.status, e.detail].map(csvField).join(',')));
+  const blob = new Blob([lines.join('\r\n') + '\r\n'], { type: 'text/csv' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `quantumsentry-audit-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
 }
 
 // ── PAGE: ASSET DISCOVERY (semi-mock) ────────────────────────────
