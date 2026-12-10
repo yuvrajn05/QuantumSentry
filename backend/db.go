@@ -72,7 +72,14 @@ func InitDB() {
 		dbPath = "./quantumsentry.db"
 	}
 	var err error
-	DB, err = sql.Open("sqlite", dbPath)
+	// Pragmas applied to every connection in the pool:
+	//   busy_timeout(5000) — wait up to 5 s for a lock instead of failing
+	//                        at once with "database is locked" (SQLITE_BUSY)
+	//   journal_mode(WAL)  — readers and the writer don't block each other
+	// The dashboard sends several requests at once and each audited request
+	// writes a row, so without these, concurrent requests failed.
+	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+	DB, err = sql.Open("sqlite", dsn)
 	if err != nil {
 		log.Fatal("Failed to open database:", err)
 	}
@@ -207,15 +214,20 @@ type AuditRecord struct {
 
 // LogAudit appends a record to the audit trail.
 func LogAudit(action, target, status, detail string) {
+	if err := insertAudit(action, target, status, detail); err != nil {
+		log.Println("Audit log write failed:", err)
+	}
+}
+
+// insertAudit writes one audit row and returns any error.
+func insertAudit(action, target, status, detail string) error {
 	_, err := DB.Exec(`
 		INSERT INTO audit_log (timestamp, action, target, status, detail)
 		VALUES (?, ?, ?, ?, ?)`,
 		time.Now().UTC().Format(time.RFC3339),
 		action, target, status, detail,
 	)
-	if err != nil {
-		log.Println("Audit log write failed:", err)
-	}
+	return err
 }
 
 // GetAuditLog returns the last `limit` audit entries ordered newest-first.
