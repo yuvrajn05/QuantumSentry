@@ -1,5 +1,7 @@
 # QuantumSentry
 
+[![CI](https://github.com/yuvrajn05/quantumsentry/actions/workflows/ci.yml/badge.svg)](https://github.com/yuvrajn05/quantumsentry/actions/workflows/ci.yml)
+
 A TLS and post-quantum-cryptography (PQC) posture scanner built for the **PSB Cybersecurity Hackathon 2026** (Punjab National Bank problem statement).
 
 It connects to an endpoint, captures the live TLS handshake, and extracts the protocol version, cipher suite, key-exchange group and certificate details. From those it builds a CERT-In-aligned **CBOM** (Cryptographic Bill of Materials), gives a PQC-readiness verdict and a 0–1000 security score, and shows everything in a 7-module web dashboard.
@@ -90,6 +92,22 @@ All settings come from environment variables. See [`.env.example`](.env.example)
 - Without Docker, start the backend from `backend/` (or set `QS_FRONTEND_DIR` and `QS_DB_PATH`).
 - `supported_groups` comes from the scanner's own ClientHello (what the scanner offered), captured on the wire. The server's choice is `selected_group`.
 
+## Tests and CI
+
+```bash
+# run from the repository root
+(cd backend && go test -race ./...)
+(cd scanner && go test -race ./...)                              # needs libpcap-dev
+(cd scanner && go test -run='^$' -fuzz=FuzzExtract -fuzztime=30s .)  # fuzz the ClientHello parsers
+docker compose build && scripts/smoke-test.sh quantumsentry:latest
+```
+
+- **backend:** JWT and login, the auth middleware, the role matrix for every protected route, scan target validation, scan persistence (a fake scanner binary stands in for the real one), bulk-scan limits, and the verdict/tier/score logic.
+- **scanner:** the ClientHello parsers on a real `crypto/tls` handshake, on every truncated prefix, and under fuzzing; CBOM algorithm, key-state and scan-ID helpers.
+- **Docker smoke test:** starts the image with dropped capabilities, waits for the health check, and checks login and authorization over HTTP.
+
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs on every push and pull request: gofmt, `go vet`, build, tests with the race detector and a 30 s fuzz run for each module, `govulncheck`, then a Docker image build and the smoke test.
+
 ## Tech stack
 
-Go · Gin · JWT (golang-jwt) · bcrypt · SQLite (modernc, pure Go) · gopacket + libpcap/Npcap · JavaScript · Chart.js · D3.js
+Go · Gin · JWT (golang-jwt) · bcrypt · SQLite (modernc, pure Go) · gopacket + libpcap/Npcap · Docker · GitHub Actions · JavaScript · Chart.js · D3.js
