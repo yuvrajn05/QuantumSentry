@@ -78,6 +78,10 @@ All settings come from environment variables. See [`.env.example`](.env.example)
 | `QS_DB_PATH` | SQLite file. Default `./quantumsentry.db` (`/data/quantumsentry.db` in Docker). |
 | `QS_FRONTEND_DIR` | Dashboard files. Default `../frontend`. |
 | `PORT` | Listen port. Default `8080`. |
+| `QS_SCAN_ALLOWLIST` | Comma-separated `host:port` list. When set, only these targets can be scanned. |
+| `QS_SCAN_RATE_PER_MIN` | Scans allowed per user per minute (a bulk scan counts one per target). Unset: no limit. |
+| `QS_DEMO_PASSWORD` | Seeds a `demo` account with the `viewer` role. |
+| `QS_DEMO_SEED_SCANS` | `true`: scan every allowlisted target once at startup, so the dashboard has data. |
 
 ### Roles
 
@@ -91,6 +95,12 @@ All settings come from environment variables. See [`.env.example`](.env.example)
 
 - Without Docker, start the backend from `backend/` (or set `QS_FRONTEND_DIR` and `QS_DB_PATH`).
 - `supported_groups` comes from the scanner's own ClientHello (what the scanner offered), captured on the wire. The server's choice is `selected_group`.
+
+## Deploying the public demo (Render)
+
+[`render.yaml`](render.yaml) describes the demo as a Render Blueprint: in the Render dashboard choose **New > Blueprint**, pick this repository, and enter a password for the `demo` account when asked. Render builds the Dockerfile and generates the JWT secret.
+
+The demo is locked down with the settings above: a `demo` account with the read-only `viewer` role, a short scan allowlist, and a rate limit. Free Render instances may not grant the raw-socket capability, so the demo uses `/app/scanner-nocap` (the scanner without its file capability) with TLS-only scanning. Free instances also sleep when idle (the first request takes about a minute) and have no persistent disk, so the demo re-scans its allowlist at every start.
 
 ## Tests and CI
 
