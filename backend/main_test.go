@@ -21,6 +21,7 @@ const (
 	adminPW   = "test-admin-pw"
 	auditorPW = "test-auditor-pw"
 	viewerPW  = "test-viewer-pw"
+	demoPW    = "test-demo-pw"
 )
 
 // TestMain prepares a throwaway SQLite database with the three seeded users.
@@ -43,6 +44,7 @@ func TestMain(m *testing.M) {
 	os.Setenv("QS_ADMIN_PASSWORD", adminPW)
 	os.Setenv("QS_AUDITOR_PASSWORD", auditorPW)
 	os.Setenv("QS_VIEWER_PASSWORD", viewerPW)
+	os.Setenv("QS_DEMO_PASSWORD", demoPW)
 
 	gin.SetMode(gin.TestMode)
 	InitDB()

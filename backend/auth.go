@@ -13,7 +13,7 @@
 //
 //	QS_JWT_SECRET          — HS256 signing key (32+ random characters)
 //	QS_REQUIRE_JWT_SECRET  — "true": refuse to start if QS_JWT_SECRET is unset
-//	QS_ADMIN_PASSWORD, QS_AUDITOR_PASSWORD, QS_VIEWER_PASSWORD
+//	QS_ADMIN_PASSWORD, QS_AUDITOR_PASSWORD, QS_VIEWER_PASSWORD, QS_DEMO_PASSWORD
 //	                       — seed passwords; an account is only created if its
 //	                         variable is set. No passwords are hard-coded.
 //
@@ -87,6 +87,7 @@ func initUsersTable() {
 		{"admin", "QS_ADMIN_PASSWORD", "admin"},
 		{"auditor", "QS_AUDITOR_PASSWORD", "auditor"},
 		{"viewer", "QS_VIEWER_PASSWORD", "viewer"},
+		{"demo", "QS_DEMO_PASSWORD", "viewer"}, // public demo account: read-only role
 	}
 	for _, s := range seeds {
 		p := os.Getenv(s.env)
@@ -198,6 +199,14 @@ func handleMe(c *gin.Context) {
 		"username": cl.Username,
 		"role":     cl.Role,
 	})
+}
+
+// currentUser returns the username from the JWT claims set by AuthMiddleware.
+func currentUser(c *gin.Context) string {
+	if cl, ok := c.MustGet("claims").(*Claims); ok {
+		return cl.Username
+	}
+	return ""
 }
 
 // ── Middleware ────────────────────────────────────────────────────────────────

@@ -44,7 +44,10 @@ import (
 
 func main() {
 	InitDB()
-	initUsersTable() // seed admin/auditor/viewer from QS_*_PASSWORD env vars
+	initUsersTable() // seed admin/auditor/viewer/demo from QS_*_PASSWORD env vars
+	if os.Getenv("QS_DEMO_SEED_SCANS") == "true" {
+		go seedDemoScans() // background: the server starts serving right away
+	}
 
 	r := setupRouter()
 
@@ -118,6 +121,14 @@ func setupRouter() *gin.Engine {
 				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 				return
 			}
+			if err := checkAllowed(target); err != nil {
+				c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+				return
+			}
+			if !allowScans(currentUser(c), 1) {
+				c.JSON(http.StatusTooManyRequests, gin.H{"error": "scan rate limit reached, try again in a minute"})
+				return
+			}
 			cbomBytes, err := runScan(target)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -151,11 +162,20 @@ func setupRouter() *gin.Engine {
 					c.JSON(http.StatusBadRequest, gin.H{"error": t + ": " + err.Error()})
 					return
 				}
+				if err := checkAllowed(t); err != nil {
+					c.JSON(http.StatusForbidden, gin.H{"error": t + ": " + err.Error()})
+					return
+				}
 				seen[t] = true
 				targets = append(targets, t)
 				if len(targets) >= 20 {
 					break
 				}
+			}
+
+			if !allowScans(currentUser(c), len(targets)) {
+				c.JSON(http.StatusTooManyRequests, gin.H{"error": "scan rate limit reached, try again in a minute"})
+				return
 			}
 
 			type Result struct {
