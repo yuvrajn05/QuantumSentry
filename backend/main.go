@@ -46,6 +46,21 @@ func main() {
 	InitDB()
 	initUsersTable() // seed admin/auditor/viewer from QS_*_PASSWORD env vars
 
+	r := setupRouter()
+
+	// PORT is the convention used by hosting platforms (Render, Fly.io, ...).
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+	if err := r.Run(":" + port); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// setupRouter builds the Gin engine with all middleware and routes.
+// It is separate from main so tests can exercise the API with httptest.
+func setupRouter() *gin.Engine {
 	r := gin.Default()
 	r.Use(cors.Default())
 
@@ -237,14 +252,7 @@ func main() {
 		protected.GET("/cyber-rating", RequireRole("admin", "auditor", "viewer"), handleCyberRating)
 	} // end protected group
 
-	// PORT is the convention used by hosting platforms (Render, Fly.io, ...).
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "8080"
-	}
-	if err := r.Run(":" + port); err != nil {
-		log.Fatal(err)
-	}
+	return r
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
