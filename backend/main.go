@@ -5,7 +5,7 @@
 //
 // Startup sequence:
 //  1. InitDB() — open/create quantumsentry.db and run schema migrations
-//  2. initUsersTable() — seed default admin/auditor/viewer accounts
+//  2. initUsersTable() — seed admin/auditor/viewer from QS_*_PASSWORD env vars
 //  3. Register Gin routes (public auth routes + protected API routes)
 //  4. Listen on :8080
 //
@@ -34,7 +34,7 @@ import (
 
 func main() {
 	InitDB()
-	initUsersTable() // seed default admin/auditor/viewer accounts
+	initUsersTable() // seed admin/auditor/viewer from QS_*_PASSWORD env vars
 
 	r := gin.Default()
 	r.Use(cors.Default())

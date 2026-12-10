@@ -8,15 +8,20 @@
 //   auditor — read-only: view history, view audit (cannot trigger scans)
 //   viewer  — scan only: can run scans, see results (cannot see audit trail)
 //
-// Default credentials (change in production):
-//   admin   / QuantumSentry@Admin2026
-//   auditor / QuantumSentry@Audit2026
-//   viewer  / QuantumSentry@View2026
+// Configuration (environment variables, see .env.example):
+//   QS_JWT_SECRET          — HS256 signing key (32+ random characters)
+//   QS_REQUIRE_JWT_SECRET  — "true": refuse to start if QS_JWT_SECRET is unset
+//   QS_ADMIN_PASSWORD, QS_AUDITOR_PASSWORD, QS_VIEWER_PASSWORD
+//                          — seed passwords; an account is only created if its
+//                            variable is set. No passwords are hard-coded.
 //
 // Token TTL: 24 hours. Stored in browser localStorage as "qs_token".
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -27,14 +32,28 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// jwtSecret is the signing key for JWT tokens.
-// Set the QS_JWT_SECRET environment variable in production.
-// Falls back to a development default if the variable is not set.
+// getJWTSecret returns the signing key for JWT tokens.
+//
+// Two behaviours when QS_JWT_SECRET is not set:
+//   - QS_REQUIRE_JWT_SECRET=true (production): refuse to start.
+//   - otherwise (local dev): generate a random secret for this process and
+//     warn. Tokens then stop being valid when the server restarts.
 func getJWTSecret() []byte {
 	if s := os.Getenv("QS_JWT_SECRET"); s != "" {
+		if len(s) < 32 {
+			log.Println("WARNING: QS_JWT_SECRET is shorter than 32 characters")
+		}
 		return []byte(s)
 	}
-	return []byte("qs-pqc-secret-2026-change-in-prod")
+	if os.Getenv("QS_REQUIRE_JWT_SECRET") == "true" {
+		log.Fatal("QS_JWT_SECRET is not set and QS_REQUIRE_JWT_SECRET=true; refusing to start")
+	}
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		log.Fatal("cannot generate random JWT secret: ", err)
+	}
+	log.Println("WARNING: QS_JWT_SECRET not set; using a random secret for this run (logins reset on restart)")
+	return []byte(hex.EncodeToString(b))
 }
 
 var jwtSecret = getJWTSecret()
@@ -52,7 +71,8 @@ type User struct {
 
 // ── DB helpers ────────────────────────────────────────────────────────────────
 
-// initUsersTable creates the users table and seeds default accounts.
+// initUsersTable creates the users table and seeds accounts whose password
+// is provided through an environment variable. Existing users are untouched.
 func initUsersTable() {
 	_, _ = DB.Exec(`
 		CREATE TABLE IF NOT EXISTS users (
@@ -62,16 +82,20 @@ func initUsersTable() {
 			role          TEXT    NOT NULL DEFAULT 'viewer'
 		)`)
 
-	seeds := []struct{ u, p, r string }{
-		{"admin",   "QuantumSentry@Admin2026", "admin"},
-		{"auditor", "QuantumSentry@Audit2026", "auditor"},
-		{"viewer",  "QuantumSentry@View2026",  "viewer"},
+	seeds := []struct{ u, env, r string }{
+		{"admin", "QS_ADMIN_PASSWORD", "admin"},
+		{"auditor", "QS_AUDITOR_PASSWORD", "auditor"},
+		{"viewer", "QS_VIEWER_PASSWORD", "viewer"},
 	}
 	for _, s := range seeds {
+		p := os.Getenv(s.env)
+		if p == "" {
+			continue
+		}
 		var count int
 		_ = DB.QueryRow(`SELECT COUNT(*) FROM users WHERE username = ?`, s.u).Scan(&count)
 		if count == 0 {
-			hash, _ := bcrypt.GenerateFromPassword([]byte(s.p), bcrypt.DefaultCost)
+			hash, _ := bcrypt.GenerateFromPassword([]byte(p), bcrypt.DefaultCost)
 			_, _ = DB.Exec(`INSERT INTO users (username, password_hash, role) VALUES (?, ?, ?)`,
 				s.u, string(hash), s.r)
 		}
