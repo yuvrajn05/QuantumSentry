@@ -1,29 +1,35 @@
-# QuantumSentry — Generated files
+# QuantumSentry — generated files
 
-# ── Go binaries ──────────────────────────────────────────────────────────────
+# ── Go binaries (anchored with "/" so they never match source folders) ─────
 *.exe
 *.exe~
-server
-scanner
-iface_lister
+/backend/server
+/scanner/scanner
+/scanner/iface_lister
+/bin/
 
 # ── SQLite database (runtime data — not for version control) ─────────────────
 *.db
 *.db-shm
 *.db-wal
 
-# ── Temp scan artifacts ───────────────────────────────────────────────────────
+# ── Secrets ───────────────────────────────────────────────────────────────────
+.env
+!.env.example
+
+# ── Temp scan artifacts / logs ────────────────────────────────────────────────
 scan_result.json
 *.log
 
-# ── Go build cache ────────────────────────────────────────────────────────────
+# ── Go ────────────────────────────────────────────────────────────────────────
 vendor/
+*.test
+*.out
 
 # ── Editor / OS artifacts ─────────────────────────────────────────────────────
 .vscode/
 .idea/
-*.DS_Store
+*.swp
+*~
+.DS_Store
 Thumbs.db
-
-# ── Old / draft files ─────────────────────────────────────────────────────────
-_scannerv1.go
