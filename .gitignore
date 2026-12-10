@@ -4,6 +4,7 @@
 *.exe
 *.exe~
 /backend/server
+/backend/quantumsentry
 /scanner/scanner
 /scanner/iface_lister
 /bin/
