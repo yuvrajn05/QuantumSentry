@@ -75,13 +75,30 @@ func TestScoreTierBoundaries(t *testing.T) {
 		score int
 		want  string
 	}{
-		{0, "Legacy"}, {399, "Legacy"},
-		{400, "Standard"}, {699, "Standard"},
-		{700, "Elite-PQC"}, {1000, "Elite-PQC"},
+		{0, "Critical"}, {199, "Critical"},
+		{200, "Legacy"}, {399, "Legacy"},
+		{400, "Standard"}, {799, "Standard"},
+		{800, "Elite-PQC"}, {1000, "Elite-PQC"},
 	}
 	for _, tc := range tests {
 		if got := scoreTier(tc.score); got != tc.want {
 			t.Errorf("scoreTier(%d) = %s, want %s", tc.score, got, tc.want)
+		}
+	}
+}
+
+// /posture shows verdictToTier's label and /cyber-rating shows scoreTier of
+// the same score: they must agree for every verdict.
+func TestPostureAndRatingTiersAgree(t *testing.T) {
+	for _, verdict := range []string{"safe", "hybrid", "vuln", "unknown"} {
+		for _, tls := range []string{"TLS 1.3", "TLS 1.2", "TLS 1.0"} {
+			for _, group := range []string{"MLKEM768", "X25519MLKEM768", "X25519", ""} {
+				tier, score := verdictToTier(verdict, tls, group)
+				if rating := scoreTier(score); rating != tier {
+					t.Errorf("verdictToTier(%s, %s, %s) = %s/%d but scoreTier(%d) = %s",
+						verdict, tls, group, tier, score, score, rating)
+				}
+			}
 		}
 	}
 }

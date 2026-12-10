@@ -261,20 +261,22 @@ func verdictToTier(verdict, tlsVersion, kemGroup string) (string, int) {
 		strings.Contains(strings.ToUpper(kemGroup), "KYBER")
 	isHybrid := strings.HasPrefix(strings.ToUpper(kemGroup), "X25519") && isPQC
 
+	var score int
 	switch {
 	case verdict == "safe" && isPQC && isTLS13:
-		return "Elite-PQC", 950
+		score = 950
 	case (verdict == "safe" || verdict == "hybrid") && isTLS13:
-		return "Standard", 700
+		score = 700
 	case verdict == "hybrid" && isHybrid:
-		return "Standard", 650
+		score = 650
 	case verdict == "vuln" && isTLS13:
-		return "Legacy", 350
+		score = 350
 	case verdict == "vuln" && !isTLS13:
-		return "Critical", 150
+		score = 150
 	default:
-		return "Legacy", 300
+		score = 300
 	}
+	return scoreTier(score), score
 }
 
 // ── /cyber-rating ─────────────────────────────────────────────────────────────
@@ -282,7 +284,7 @@ func verdictToTier(verdict, tlsVersion, kemGroup string) (string, int) {
 // CyberRatingResponse is the payload for GET /cyber-rating.
 type CyberRatingResponse struct {
 	EnterpriseScore int                `json:"enterprise_score"` // 0-1000
-	Tier            string             `json:"tier"`             // "Legacy" | "Standard" | "Elite-PQC"
+	Tier            string             `json:"tier"`             // "Critical" | "Legacy" | "Standard" | "Elite-PQC"
 	Assets          []AssetRatingEntry `json:"assets"`
 }
 
@@ -336,14 +338,24 @@ func handleCyberRating(c *gin.Context) {
 	})
 }
 
+// Tier thresholds on the 0-1000 score. This is the single source of truth:
+// per-asset tiers (/posture, /cyber-rating) and the enterprise tier all use it.
+const (
+	eliteMin    = 800
+	standardMin = 400
+	legacyMin   = 200
+)
+
 // scoreTier maps a numeric score to a tier label.
 func scoreTier(score int) string {
 	switch {
-	case score >= 700:
+	case score >= eliteMin:
 		return "Elite-PQC"
-	case score >= 400:
+	case score >= standardMin:
 		return "Standard"
-	default:
+	case score >= legacyMin:
 		return "Legacy"
+	default:
+		return "Critical"
 	}
 }

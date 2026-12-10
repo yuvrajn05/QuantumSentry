@@ -1339,7 +1339,7 @@ async function loadRating() {
   document.getElementById('ratingScore').textContent = score;
   const badgeEl = document.getElementById('ratingTierBadge');
   badgeEl.textContent = tier + (tier === 'Elite-PQC' ? '\nIndicates stronger security posture' : '');
-  badgeEl.className = 'rating-tier-badge ' + (tier === 'Legacy' ? 'legacy' : tier === 'Standard' ? 'standard' : '');
+  badgeEl.className = 'rating-tier-badge ' + (tier === 'Critical' ? 'critical' : tier === 'Legacy' ? 'legacy' : tier === 'Standard' ? 'standard' : '');
 
   // Per-asset table
   const assets = rating.assets || [];

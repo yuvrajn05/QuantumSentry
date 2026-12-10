@@ -379,6 +379,7 @@ input, select, textarea { font-family: inherit; }
 }
 .rating-tier-badge.legacy   { background: linear-gradient(135deg, #D97706, #B45309); }
 .rating-tier-badge.standard { background: linear-gradient(135deg, #3B82F6, #1D4ED8); }
+.rating-tier-badge.critical { background: linear-gradient(135deg, #DC2626, #991B1B); }
 
 .tier-table td, .tier-table th { padding: 10px 14px; }
 .tier-detail-table td { vertical-align: top; font-size: 12px; }
@@ -388,6 +389,7 @@ input, select, textarea { font-family: inherit; }
 .tier-dot.elite    { background: #16A34A; }
 .tier-dot.standard { background: #3B82F6; }
 .tier-dot.legacy   { background: #D97706; }
+.tier-dot.critical { background: #DC2626; }
 .tier-elite    { color: #16A34A; font-weight: 700; }
 .tier-standard { color: #1D4ED8; font-weight: 700; }
 .tier-legacy   { color: #D97706; font-weight: 700; }
