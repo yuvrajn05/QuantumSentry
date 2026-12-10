@@ -1,0 +1,26 @@
+# Run with:  cp .env.example .env   (fill in the secrets)
+#            docker compose up --build
+# Then open  http://localhost:8080
+
+services:
+  quantumsentry:
+    build: .
+    image: quantumsentry:latest
+    ports:
+      - "8080:8080"
+    # Secrets (QS_JWT_SECRET, QS_*_PASSWORD) come from .env, never the image.
+    env_file:
+      - .env
+    volumes:
+      # Named volume: scan history survives restarts and rebuilds.
+      - qs-data:/data
+    # Least privilege: drop every Linux capability, then add back only
+    # NET_RAW, which the scanner needs for packet capture.
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_RAW
+    restart: unless-stopped
+
+volumes:
+  qs-data:
