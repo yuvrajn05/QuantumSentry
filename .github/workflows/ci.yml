@@ -13,6 +13,11 @@ on:
     branches: [main]
   workflow_dispatch: # allows a manual run from the Actions tab
 
+# Runners are pinned to ubuntu-24.04 (LTS) rather than ubuntu-latest, so the
+# build environment only changes when this file does. (Some ubuntu-latest
+# runners on the newer 26.04 image had no Ubuntu package sources, so
+# libpcap-dev couldn't be installed.)
+
 # The workflow only reads the repo; nothing here needs write access.
 permissions:
   contents: read
@@ -25,7 +30,7 @@ concurrency:
 jobs:
   test:
     name: test (${{ matrix.module }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -74,7 +79,7 @@ jobs:
 
   vuln:
     name: govulncheck (${{ matrix.module }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -101,7 +106,7 @@ jobs:
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
   docker:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: test
     steps:
       - uses: actions/checkout@v7
