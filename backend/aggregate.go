@@ -31,7 +31,6 @@ type StatsResponse struct {
 	VulnCount      int `json:"vuln_count"`
 	TLS13Count     int `json:"tls13_count"`
 	TLS12Count     int `json:"tls12_count"`
-	ExpiringCerts  int `json:"expiring_certs"`   // certs expiring within 30 days
 	HighRiskAssets int `json:"high_risk_assets"` // vuln verdict count (same as VulnCount here)
 	RecentScans    int `json:"recent_scans"`     // scans in last 7 days
 }
@@ -45,7 +44,11 @@ func handleStats(c *gin.Context) {
 	}
 
 	resp := StatsResponse{TotalScans: len(records)}
+	weekAgo := time.Now().AddDate(0, 0, -7)
 	for _, r := range records {
+		if ts, err := time.Parse(time.RFC3339, r.Timestamp); err == nil && ts.After(weekAgo) {
+			resp.RecentScans++
+		}
 		switch r.Verdict {
 		case "safe":
 			resp.SafeCount++

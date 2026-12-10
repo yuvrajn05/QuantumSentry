@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestHealthz(t *testing.T) {
@@ -160,5 +161,43 @@ func TestBulkScanCapsAndDeduplicates(t *testing.T) {
 	json.Unmarshal(w.Body.Bytes(), &bulk)
 	if bulk.Total != 20 {
 		t.Errorf("bulk total %d, want 20 (cap)", bulk.Total)
+	}
+}
+
+func TestStatsCountsRecentScans(t *testing.T) {
+	r := setupRouter()
+	admin := login(t, r, "admin", adminPW)
+
+	type stats struct {
+		Total  int `json:"total_scans"`
+		Recent int `json:"recent_scans"`
+	}
+	get := func() stats {
+		var st stats
+		w := doRequest(t, r, "GET", "/stats", admin, "")
+		if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+
+	before := get()
+	// One scan from an hour ago and one from 30 days ago, stored directly.
+	now := time.Now().UTC()
+	for _, rec := range []ScanRecord{
+		{ID: "recent-" + now.Format(time.RFC3339Nano), Timestamp: now.Add(-time.Hour).Format(time.RFC3339), Target: "a.example:443", Verdict: "hybrid", TLSVersion: "TLS 1.3", CBOMJson: "{}"},
+		{ID: "old-" + now.Format(time.RFC3339Nano), Timestamp: now.AddDate(0, 0, -30).Format(time.RFC3339), Target: "b.example:443", Verdict: "vuln", TLSVersion: "TLS 1.2", CBOMJson: "{}"},
+	} {
+		if err := SaveScan(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after := get()
+
+	if d := after.Total - before.Total; d != 2 {
+		t.Errorf("total_scans grew by %d, want 2", d)
+	}
+	if d := after.Recent - before.Recent; d != 1 {
+		t.Errorf("recent_scans grew by %d, want 1 (only the scan from the last 7 days)", d)
 	}
 }
