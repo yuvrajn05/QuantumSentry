@@ -44,7 +44,13 @@ jobs:
       # The scanner links against libpcap through cgo (gopacket).
       - name: Install libpcap
         if: matrix.module == 'scanner'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpcap-dev
+        # Retried: a runner's package mirror occasionally fails to load.
+        run: |
+          for attempt in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends libpcap-dev && exit 0
+            echo "apt-get failed (attempt $attempt), retrying in 15s..."; sleep 15
+          done
+          exit 1
 
       - name: Check formatting
         run: |
@@ -84,7 +90,13 @@ jobs:
           cache-dependency-path: ${{ matrix.module }}/go.sum
       - name: Install libpcap
         if: matrix.module == 'scanner'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpcap-dev
+        # Retried: a runner's package mirror occasionally fails to load.
+        run: |
+          for attempt in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends libpcap-dev && exit 0
+            echo "apt-get failed (attempt $attempt), retrying in 15s..."; sleep 15
+          done
+          exit 1
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
