@@ -2,62 +2,162 @@
 
 [![CI](https://github.com/yuvrajn05/QuantumSentry/actions/workflows/ci.yml/badge.svg)](https://github.com/yuvrajn05/QuantumSentry/actions/workflows/ci.yml)
 
-A TLS and post-quantum-cryptography (PQC) posture scanner built for the **PSB Cybersecurity Hackathon 2026** (Punjab National Bank problem statement).
+A TLS and post-quantum-cryptography (PQC) readiness scanner, built for the **PSB Cybersecurity Hackathon 2026** (Punjab National Bank problem statement).
 
-It connects to an endpoint, captures the live TLS handshake, and extracts the protocol version, cipher suite, key-exchange group and certificate details. From those it builds a CERT-In-aligned **CBOM** (Cryptographic Bill of Materials), gives a PQC-readiness verdict and a 0–1000 security score, and shows everything in a 7-module web dashboard.
+Give it a `host:port`. It performs a real TLS handshake, captures the handshake packets, and records the protocol version, cipher suite, key-exchange group and certificate details. From that it builds a CERT-In-aligned **CBOM** (Cryptographic Bill of Materials), decides whether the endpoint is quantum-safe, hybrid or vulnerable, gives it a 0–1000 score, and shows the whole estate in a 7-module dashboard.
 
 **Live demo:** https://quantumsentry-demo.onrender.com (user `demo`, password `QuantumDemo2026`)
 
-The demo account is read-only (`viewer` role) and can scan a short allowlist of public sites, up to 10 scans a minute. It runs on Render's free tier, so the first visit after a quiet spell takes about a minute while the service wakes up, and scan data resets whenever it restarts. See [Deploying the public demo](#deploying-the-public-demo-render).
+The demo account is read-only (`viewer` role). It can scan a short allowlist of public sites, up to 10 scans a minute. It runs on Render's free tier, so the first visit after a quiet spell takes about a minute while the service wakes up, and scan data resets whenever it restarts.
 
 ![Home dashboard](Screenshots/01_Home_Dashboard_KPIs_QuickScan.png)
 
-## Components
+## Features
 
-| Folder | What it is |
-|---|---|
-| `backend/` | Go (Gin) REST API: JWT auth, bcrypt, RBAC (admin / auditor / viewer), SQLite scan history and audit trail, bulk scans (up to 20 targets, bounded concurrency). Serves the dashboard. |
-| `scanner/` | Go CLI: dials a TLS endpoint, captures the handshake with libpcap/Npcap (gopacket), prints CBOM JSON to stdout. The backend runs it as a subprocess per scan. |
-| `frontend/` | Vanilla JS dashboard (Chart.js, D3.js): asset inventory, discovery, CBOM analytics, PQC posture, cyber rating, PDF/JSON reports. |
-| `Screenshots/` | UI screenshots. |
+**Backend (Go, Gin)**
+- REST API with JWT authentication (HS256), bcrypt password hashing and role-based access control: `admin`, `auditor`, `viewer`.
+- SQLite scan history, and an audit trail of every login, scan, history and audit request. Admins and auditors can view it in the dashboard and export it as CSV.
+- Bulk scans: up to 20 targets per request, deduplicated, at most 3 running at a time (a bounded goroutine pool).
+- Verdicts, risk tiers and a 0–1000 score per endpoint, plus an enterprise-wide rating.
+- Hardening for public deployments: scan allowlist, per-user rate limit (token bucket), and a seeded read-only demo account. All optional, set with environment variables.
 
-## Running with Docker (recommended)
+**Scanner (Go, gopacket)**
+- Dials the target with `crypto/tls` and captures the handshake with libpcap (Linux) or Npcap (Windows).
+- Extracts the TLS version, cipher suite, negotiated key-exchange group (including hybrid ML-KEM groups such as `X25519MLKEM768`), SNI and the server certificate (subject, issuer, validity, key type and size, signature algorithm).
+- Writes a CBOM (JSON) to stdout. The backend runs it as a subprocess with a 20 s timeout.
+- Falls back to TLS-only scanning, with a warning, when it can't capture packets.
+
+**Dashboard (vanilla JS, Chart.js, D3.js)**
+- 7 modules: Home, Asset Inventory, Asset Discovery, CBOM analytics, PQC Posture, Cyber Rating, Reporting.
+- Certificate-expiry tracking, risk tiers, a D3 network map, and PDF and JSON export of CBOMs and reports.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U[Browser<br/>dashboard] -- "HTTPS + JWT" --> API
+
+    subgraph Container["Docker container (non-root)"]
+        API["Go / Gin API<br/>auth · RBAC · audit<br/>rate limit · allowlist"]
+        SC["scanner binary<br/>crypto/tls + gopacket"]
+        DB[("SQLite<br/>scans · audit_log · users")]
+        API -- "exec per scan<br/>(20 s timeout)" --> SC
+        SC -- "CBOM JSON<br/>on stdout" --> API
+        API <--> DB
+    end
+
+    SC -- "TLS handshake" --> T["Target<br/>host:port"]
+    SC -. "packet capture<br/>(libpcap, NET_RAW)" .-> T
+```
+
+The scanner is a separate binary, not a library call, for two reasons:
+- **Least privilege:** only the scanner needs the raw-socket capability for packet capture, so the web server never holds it.
+- **Standalone use:** the scanner can be used on its own from the command line.
+
+What happens during one scan:
+
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant A as API
+    participant S as Scanner
+    participant T as Target
+    B->>A: GET /scan?target=example.com:443 (Bearer JWT)
+    A->>A: check role, validate target, allowlist, rate limit
+    A->>S: exec scanner -- example.com:443
+    S->>S: start packet capture (BPF filter on the target)
+    S->>T: TLS handshake
+    T-->>S: ServerHello, certificates
+    S->>S: parse captured ClientHello, build CBOM
+    S-->>A: CBOM JSON (exit 0)
+    A->>A: verdict + score, save to SQLite, write audit row
+    A-->>B: CBOM JSON
+```
+
+## Results
+
+Every number below comes from a command we ran. The command is shown with each result.
+
+### Bulk-scan benchmark
+
+The benchmark uses [`scripts/bench.sh`](scripts/bench.sh). It logs in, sends the same bulk scan through the API several times, and reports each run plus min/median/max. The times include the HTTP round trip.
+
+**20 targets on one machine** (20 local TLS servers, no network latency), 5 runs per mode:
+
+```bash
+QS_USER=admin QS_PASSWORD=… scripts/bench.sh http://127.0.0.1:18090 targets-local.txt 5
+```
+
+| Mode | min | median | max | Succeeded |
+|---|---|---|---|---|
+| Live handshake capture | 3.08 s | **3.09 s** | 3.11 s | 20/20 every run |
+| TLS-only (`QS_SCANNER_NO_CAPTURE=true`) | 0.07 s | **0.08 s** | 0.08 s | 20/20 every run |
+
+Capture costs about 0.44 s per scan. The scanner waits 200 ms for the capture to start, then up to 500 ms after the handshake to catch the ClientHello. With at most 3 scans running at a time, 20 targets take 7 rounds × ~0.44 s ≈ 3.1 s, which matches the measurement.
+
+**5 real public sites through the live demo** (TLS-only, Render's Singapore region, measured from this project's cloud development environment), 5 runs, 35 s apart to stay under the rate limit:
+
+```bash
+QS_USER=demo QS_PASSWORD=QuantumDemo2026 scripts/bench.sh https://quantumsentry-demo.onrender.com targets-demo.txt 5
+```
+
+| min | median | max | Succeeded |
+|---|---|---|---|
+| 1.19 s | **1.38 s** | 1.49 s | 5/5 every run |
+
+A plain `GET /healthz` from the same client took 0.40–0.67 s, so roughly half of each run is network round trip.
+
+### What the live scans found
+
+On 10 Dec 2026, 4 of the 5 public sites in the demo allowlist negotiated a **hybrid post-quantum key exchange** (`X25519MLKEM768`) over TLS 1.3. For example, the `google.com:443` scan returned TLS 1.3, `TLS_AES_128_GCM_SHA256`, `X25519MLKEM768`.
+
+### Testing
+
+| Module | Coverage | Notes |
+|---|---|---|
+| backend | 74.9% | `go test -race -cover ./...` |
+| scanner | 36.9% | the rest is live capture and networking, which unit tests don't reach; the benchmark runs above exercise it end to end |
+| scanner/cbom | 67.8% | |
+
+The ClientHello parsers handle untrusted bytes off the wire, so they are fuzzed. A 2-minute local run executed 9,430,519 inputs without a crash, and CI fuzzes for 30 s on every push. The first fuzz run found a real out-of-bounds read within a second, which is fixed. The crashing input is kept in `testdata/fuzz/` as a regression test.
+
+## Running it
+
+### With Docker (recommended)
 
 ```bash
 cp .env.example .env          # set QS_JWT_SECRET (openssl rand -hex 32) and the QS_*_PASSWORD values
 docker compose up --build     # then open http://localhost:8080
 ```
 
-- One image holds the backend, the scanner and the dashboard. It's a multi-stage build: Go and `libpcap-dev` compile the binaries, and the final image is Debian slim with just the binaries (189 MB).
-- Runs as a non-root user. Compose drops all Linux capabilities and adds back only `NET_RAW`. Only the scanner binary carries `cap_net_raw` (`setcap`), so the web server process itself has no capabilities.
-- Scan history is stored in the `qs-data` named volume, so it survives `docker compose down` and rebuilds.
-- `GET /healthz` is used for the container health check.
-- The container needs `NET_RAW`. Without it the scanner binary can't start, because Linux won't run a binary whose file capability it can't grant.
-- The image sets `QS_REQUIRE_JWT_SECRET=true`, so it refuses to start without a real `QS_JWT_SECRET`.
+- **One image:** the backend, scanner and dashboard come from a multi-stage build. Go and `libpcap-dev` compile the binaries; the final image is Debian slim with just the binaries (198 MB).
+- **Least privilege:**
+  - Runs as a non-root user.
+  - Compose drops every Linux capability and adds back only `NET_RAW`.
+  - Only the scanner binary carries `cap_net_raw` (`setcap`), so the web server process has none.
+- **Data:** scan history lives in the `qs-data` named volume, so it survives `docker compose down` and rebuilds.
+- **Health check:** `GET /healthz` checks the database connection.
+- **No default secret:** the image refuses to start without a real `QS_JWT_SECRET` (`QS_REQUIRE_JWT_SECRET=true`).
 
-## Running it (without Docker)
+### Without Docker
 
-**Requirements:** Go 1.26+. For packet capture the scanner needs a capture library and privileges: [Npcap](https://npcap.com/) on Windows (install in *WinPcap API-compatible mode*, run as Administrator), or `libpcap-dev` on Linux/WSL. Without them the scanner still works: it warns and runs a TLS-only scan (everything except `supported_groups`).
-
-**Linux / WSL**
+**Requirements:** Go 1.26+. For packet capture you also need libpcap (`libpcap-dev` on Linux/WSL) or [Npcap](https://npcap.com/) on Windows (install it in *WinPcap API-compatible mode* and run as Administrator). Without them the scanner still works: it warns and runs a TLS-only scan.
 
 ```bash
 # 1. Configure secrets (never commit .env)
-cp .env.example .env        # fill in QS_JWT_SECRET and the QS_*_PASSWORD values
+cp .env.example .env
 set -a; . ./.env; set +a
 
-# 2. Build the scanner, and let it capture packets without running as root
+# 2. Build the scanner and let only it capture packets
 sudo apt install libpcap-dev
-cd scanner && go build -o scanner . && cd ..
-sudo setcap cap_net_raw=eip scanner/scanner   # optional: only the scanner gets raw-socket access
+(cd scanner && go build -o scanner .)
+sudo setcap cap_net_raw=eip scanner/scanner
 
-# 3. Build and run the backend (start it from inside backend/)
-cd backend && go build -o server . && ./server
+# 3. Build and run the backend from inside backend/
+cd backend && go build -o server . && ./server      # http://localhost:8080
 ```
 
-**Windows (PowerShell as Administrator):** the same steps, but with `go build -o scanner.exe .` and `go build -o server.exe .`, and set the variables with `$env:NAME = "value"`.
-
-Open http://localhost:8080 and log in with one of the accounts you set in `.env`.
+On Windows (PowerShell as Administrator) the steps are the same, with `scanner.exe` and `server.exe` and `$env:NAME = "value"`.
 
 The scanner also works on its own:
 
@@ -74,11 +174,11 @@ All settings come from environment variables. See [`.env.example`](.env.example)
 | Variable | Purpose |
 |---|---|
 | `QS_JWT_SECRET` | HS256 signing key (32+ random characters, e.g. `openssl rand -hex 32`). |
-| `QS_REQUIRE_JWT_SECRET` | `true`: refuse to start without `QS_JWT_SECRET` (production). Otherwise a random per-run secret is generated with a warning (development; logins reset on restart). |
-| `QS_ADMIN_PASSWORD`, `QS_AUDITOR_PASSWORD`, `QS_VIEWER_PASSWORD` | Seed passwords. An account is created on first start only if its variable is set. There are no built-in default passwords. |
-| `QS_SCANNER_PATH` | Scanner binary. Default `../scanner/scanner` (`../scanner/scanner.exe` on Windows). |
-| `QS_CAPTURE_IFACE` | Capture interface passed to the scanner. Default: auto-detected per target. |
-| `QS_SCANNER_NO_CAPTURE` | `true`: TLS-only scans, so no packet-capture privileges are needed. |
+| `QS_REQUIRE_JWT_SECRET` | `true`: refuse to start without `QS_JWT_SECRET`. Otherwise a random per-run secret is generated with a warning (development only: logins reset on restart). |
+| `QS_ADMIN_PASSWORD`, `QS_AUDITOR_PASSWORD`, `QS_VIEWER_PASSWORD` | Seed passwords. An account is created on first start only if its variable is set. There are no built-in passwords. |
+| `QS_SCANNER_PATH` | Scanner binary. Default `../scanner/scanner` (`.exe` on Windows). |
+| `QS_CAPTURE_IFACE` | Capture interface. Default: auto-detected per target. |
+| `QS_SCANNER_NO_CAPTURE` | `true`: TLS-only scans, no capture privileges needed. |
 | `QS_DB_PATH` | SQLite file. Default `./quantumsentry.db` (`/data/quantumsentry.db` in Docker). |
 | `QS_FRONTEND_DIR` | Dashboard files. Default `../frontend`. |
 | `PORT` | Listen port. Default `8080`. |
@@ -89,39 +189,103 @@ All settings come from environment variables. See [`.env.example`](.env.example)
 
 ### Roles
 
-| Role | Can do |
-|---|---|
-| `admin` | Everything: scan, bulk scan, history, audit log, dashboards |
-| `auditor` | Read-only: history, audit log, dashboards (no scanning) |
-| `viewer` | Run scans and see results (no history or audit log) |
+| Role | Scan | Dashboards | Scan history and full CBOMs | Audit log |
+|---|---|---|---|---|
+| `admin` | ✓ | ✓ | ✓ | ✓ |
+| `auditor` | | ✓ | ✓ | ✓ |
+| `viewer` | ✓ | ✓ (latest result per asset) | | |
 
-### Known limitations
+### API
 
-- Without Docker, start the backend from `backend/` (or set `QS_FRONTEND_DIR` and `QS_DB_PATH`).
-- `supported_groups` comes from the scanner's own ClientHello (what the scanner offered), captured on the wire. The server's choice is `selected_group`.
+| Method and path | Roles | Purpose |
+|---|---|---|
+| `POST /auth/login` | public | Username and password → JWT (24 h) |
+| `GET /auth/me` | any signed-in user | Current username and role |
+| `GET /healthz` | public | Health check (database ping) |
+| `GET /scan?target=host:port` | admin, viewer | Scan one endpoint, return its CBOM |
+| `POST /scan/bulk` | admin, viewer | `{"targets":[...]}`, up to 20 |
+| `GET /history`, `GET /history/:id` | admin, auditor | Scan list, one full CBOM |
+| `GET /audit` | admin, auditor | Latest 200 audit entries |
+| `GET /stats`, `/posture`, `/cbom/summary`, `/cyber-rating` | all roles | Dashboard aggregates |
 
-## Deploying the public demo (Render)
+### Score tiers
 
-[`render.yaml`](render.yaml) describes the demo as a Render Blueprint: in the Render dashboard choose **New > Blueprint**, pick this repository, and enter a password for the `demo` account when asked. Render builds the Dockerfile and generates the JWT secret.
+One threshold table in `backend/aggregate.go` drives both the PQC Posture and Cyber Rating views:
 
-The demo is locked down with the settings above: a `demo` account with the read-only `viewer` role, a short scan allowlist, and a rate limit. Free Render instances may not grant the raw-socket capability, so the demo uses `/app/scanner-nocap` (the scanner without its file capability) with TLS-only scanning. Free instances also sleep when idle (the first request takes about a minute) and have no persistent disk, so the demo re-scans its allowlist at every start.
+| Tier | Score | Example |
+|---|---|---|
+| Elite-PQC | ≥ 800 | Pure ML-KEM key exchange over TLS 1.3 (950) |
+| Standard | 400–799 | Hybrid ML-KEM over TLS 1.3 (700) |
+| Legacy | 200–399 | Classical key exchange over TLS 1.3 (350) |
+| Critical | < 200 | Classical key exchange over TLS 1.2 or older (150) |
+
+## Security notes
+
+- **Secrets:** there are no default passwords or keys in the code. Accounts and the JWT key come from environment variables, and `.env` is git-ignored.
+- **Command execution:** scan targets are validated (`host:port`, port 1–65535, no leading `-`, no spaces or slashes). They are passed to the scanner after `--` as a separate argument, never through a shell.
+- **Least privilege:** a non-root container, and the raw-socket capability only on the scanner binary.
+- **Public demo:** an allowlist stops the demo being used to probe arbitrary hosts, and a per-user rate limit caps load.
+- **Audit log display:** audit entries are HTML-escaped (targets come from user input). CSV export neutralises spreadsheet formulas (`=`, `+`, `-`, `@`).
+- **Dependencies:** `govulncheck` runs in CI. It has already caught vulnerable versions of Go itself and of `golang.org/x/net`, both upgraded.
 
 ## Tests and CI
 
 ```bash
-# run from the repository root
+# from the repository root
 (cd backend && go test -race ./...)
-(cd scanner && go test -race ./...)                              # needs libpcap-dev
+(cd scanner && go test -race ./...)                                  # needs libpcap-dev
 (cd scanner && go test -run='^$' -fuzz=FuzzExtract -fuzztime=30s .)  # fuzz the ClientHello parsers
 docker compose build && scripts/smoke-test.sh quantumsentry:latest
 ```
 
-- **backend:** JWT and login, the auth middleware, the role matrix for every protected route, scan target validation, scan persistence (a fake scanner binary stands in for the real one), bulk-scan limits, and the verdict/tier/score logic.
-- **scanner:** the ClientHello parsers on a real `crypto/tls` handshake, on every truncated prefix, and under fuzzing; CBOM algorithm, key-state and scan-ID helpers.
-- **Docker smoke test:** starts the image with dropped capabilities, waits for the health check, and checks login and authorization over HTTP.
+- **backend:**
+  - JWT and login, and the auth middleware.
+  - The role matrix for every protected route.
+  - Target validation, the allowlist and the rate limit.
+  - That only real scanner output is stored. A fake scanner binary stands in for the real one, so the tests need no network.
+  - Bulk-scan limits, verdict and tier logic, audit-log naming.
+  - A 50-writer / 50-reader SQLite concurrency test.
+- **scanner:** the ClientHello parsers on a real `crypto/tls` handshake, on every truncated prefix, and under fuzzing. Also the CBOM algorithm, key-state and scan-ID helpers.
+- **Docker smoke test:** starts the image with all capabilities dropped except `NET_RAW`, waits for the health check, then checks login and authorisation over HTTP.
 
-GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs on every push and pull request: gofmt, `go vet`, build, tests with the race detector and a 30 s fuzz run for each module, `govulncheck`, then a Docker image build and the smoke test.
+[GitHub Actions](.github/workflows/ci.yml) runs on every push and pull request, on pinned `ubuntu-24.04` runners:
+1. gofmt, `go vet`, build, tests with the race detector, and a 30 s fuzz run for each module.
+2. `govulncheck` for each module.
+3. A Docker image build (with layer caching) and the smoke test.
+
+## Deploying the public demo (Render)
+
+[`render.yaml`](render.yaml) describes the demo as a Render Blueprint. To deploy it:
+1. In Render, choose **New > Blueprint** and pick this repository.
+2. Enter a password for the `demo` account when asked.
+
+Render builds the Dockerfile and generates the JWT secret.
+
+How the demo is set up:
+- **Locked down:** a `demo` account with the read-only `viewer` role, a short scan allowlist, and a rate limit.
+- **TLS-only scanning:** free Render instances may not grant the raw-socket capability. So the demo uses `/app/scanner-nocap` (the same scanner without its file capability) with TLS-only scanning.
+- **Re-seeded at startup:** free instances sleep when idle and have no persistent disk, so the demo scans its allowlist again every time it starts.
+
+## Known limitations
+
+- `supported_groups` is what the scanner itself offered in its ClientHello, captured on the wire. It isn't the server's list. The server's choice is `selected_group`.
+- Asset Discovery (domains, subnets, software) and the Home page's Nameserver Records panel show mock data from the hackathon prototype. The scan, inventory, CBOM, posture and rating pages use real scan results.
+- Without Docker, start the backend from `backend/` (or set `QS_FRONTEND_DIR` and `QS_DB_PATH`).
+
+## Screenshots
+
+<details>
+<summary>Dashboard modules (click to expand)</summary>
+
+| | |
+|---|---|
+| ![Inventory](Screenshots/03_Asset_Inventory_Table.png) | ![Network map](Screenshots/08_Asset_Discovery_Network_Map.png) |
+| ![Key lengths and ciphers](Screenshots/09_CBOM_Analytics_KeyLength_CipherSuite.png) | ![KEM groups](Screenshots/11_CBOM_Analytics_KEM_Group_Distribution.png) |
+| ![PQC posture](Screenshots/12_Posture_of_PQC_Charts_Top.png) | ![Per-asset scores](Screenshots/16_Cyber_Rating_Per_Asset_Scores.png) |
+| ![Reporting](Screenshots/18_Reporting_Executive_Summary.png) | ![Audit log](Screenshots/22_Audit_Log_Viewer_CSV_Export.png) |
+
+</details>
 
 ## Tech stack
 
-Go · Gin · JWT (golang-jwt) · bcrypt · SQLite (modernc, pure Go) · gopacket + libpcap/Npcap · Docker · GitHub Actions · JavaScript · Chart.js · D3.js
+Go · Gin · JWT (golang-jwt) · bcrypt · SQLite (modernc, pure Go) · gopacket + libpcap/Npcap · Docker · GitHub Actions · Render · JavaScript · Chart.js · D3.js · jsPDF
