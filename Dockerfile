@@ -49,6 +49,11 @@ RUN useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin qs \
 WORKDIR /app
 COPY --from=build /out/server /app/server
 COPY --from=build /out/scanner /app/scanner
+# Same binary without the capability below, for platforms that don't grant
+# NET_RAW (e.g. free PaaS hosts). Linux refuses to start a binary whose file
+# capability isn't allowed, so this copy keeps TLS-only scanning working there.
+# Use it with QS_SCANNER_PATH=/app/scanner-nocap QS_SCANNER_NO_CAPTURE=true.
+COPY --from=build /out/scanner /app/scanner-nocap
 COPY frontend/ /app/frontend/
 
 # Give ONLY the scanner the raw-socket capability it needs for packet capture.
