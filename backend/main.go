@@ -82,7 +82,14 @@ func setupRouter() *gin.Engine {
 			if target == "" {
 				target = c.Param("id")
 			}
-			LogAudit(strings.ToUpper(strings.TrimPrefix(path, "/")), target, status, "")
+			// Name the action after the route pattern, not the raw URL, so
+			// "/history/<scan id>" is logged as HISTORY with the id as target.
+			action := c.FullPath() // e.g. "/history/:id"; "" if no route matched
+			if action == "" {
+				action = path
+			}
+			action = strings.TrimSuffix(action, "/:id")
+			LogAudit(strings.ToUpper(strings.TrimPrefix(action, "/")), target, status, "")
 		}
 	})
 

@@ -201,3 +201,24 @@ func TestStatsCountsRecentScans(t *testing.T) {
 		t.Errorf("recent_scans grew by %d, want 1 (only the scan from the last 7 days)", d)
 	}
 }
+
+func TestAuditActionUsesRoutePattern(t *testing.T) {
+	r := setupRouter()
+	admin := login(t, r, "admin", adminPW)
+
+	cases := []struct{ path, action, target string }{
+		{"/history/some-scan-id", "HISTORY", "some-scan-id"},
+		{"/history", "HISTORY", ""},
+		{"/scan?target=bad", "SCAN", "bad"},
+	}
+	for _, c := range cases {
+		doRequest(t, r, "GET", c.path, admin, "")
+		entries, err := GetAuditLog(1)
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("GetAuditLog: %v (%d entries)", err, len(entries))
+		}
+		if e := entries[0]; e.Action != c.action || e.Target != c.target {
+			t.Errorf("GET %s logged action=%q target=%q, want %q %q", c.path, e.Action, e.Target, c.action, c.target)
+		}
+	}
+}
