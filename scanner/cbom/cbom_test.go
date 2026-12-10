@@ -98,3 +98,17 @@ func TestExtractCN(t *testing.T) {
 		}
 	}
 }
+
+func TestGenerateScanIDIsUnique(t *testing.T) {
+	seen := map[string]bool{}
+	for range 1000 {
+		id := GenerateScanID("example.com:443")
+		if !strings.HasPrefix(id, "example.com:443-") {
+			t.Fatalf("scan ID %q does not start with the host", id)
+		}
+		if seen[id] {
+			t.Fatalf("duplicate scan ID %q", id)
+		}
+		seen[id] = true
+	}
+}

@@ -92,7 +92,7 @@ func runMigrations() {
 	schema := `
 	-- Stores one completed scan result per row.
 	CREATE TABLE IF NOT EXISTS scans (
-		id          TEXT    PRIMARY KEY,   -- scan_id from CBOM (e.g. "google.com:443-1711623001")
+		id          TEXT    PRIMARY KEY,   -- scan_id from CBOM (e.g. "google.com:443-1711623001-9f3a2c1b")
 		timestamp   TEXT    NOT NULL,      -- ISO-8601 scan timestamp
 		target      TEXT    NOT NULL,      -- host:port that was scanned
 		verdict     TEXT    NOT NULL,      -- "safe" | "hybrid" | "vuln"

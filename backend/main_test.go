@@ -56,7 +56,7 @@ func TestMain(m *testing.M) {
 
 // fakeScanner imitates the scanner binary. The "target" field echoes the
 // arguments it received, so tests can check how runScan calls the scanner.
-// scan_id is unique per run (real scan IDs are "host:port-<unix seconds>").
+// scan_id is unique per run (real scan IDs are "host:port-<unix seconds>-<random>").
 func fakeScanner(mode string, args []string) int {
 	switch mode {
 	case "ok":
