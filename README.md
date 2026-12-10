@@ -6,6 +6,10 @@ A TLS and post-quantum-cryptography (PQC) posture scanner built for the **PSB Cy
 
 It connects to an endpoint, captures the live TLS handshake, and extracts the protocol version, cipher suite, key-exchange group and certificate details. From those it builds a CERT-In-aligned **CBOM** (Cryptographic Bill of Materials), gives a PQC-readiness verdict and a 0–1000 security score, and shows everything in a 7-module web dashboard.
 
+**Live demo:** https://quantumsentry-demo.onrender.com (user `demo`, password `QuantumDemo2026`)
+
+The demo account is read-only (`viewer` role) and can scan a short allowlist of public sites, up to 10 scans a minute. It runs on Render's free tier, so the first visit after a quiet spell takes about a minute while the service wakes up, and scan data resets whenever it restarts. See [Deploying the public demo](#deploying-the-public-demo-render).
+
 ![Home dashboard](Screenshots/01_Home_Dashboard_KPIs_QuickScan.png)
 
 ## Components
