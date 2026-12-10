@@ -15,7 +15,21 @@ It connects to an endpoint, captures the live TLS handshake, and extracts the pr
 | `frontend/` | Vanilla JS dashboard (Chart.js, D3.js): asset inventory, discovery, CBOM analytics, PQC posture, cyber rating, PDF/JSON reports. |
 | `Screenshots/` | UI screenshots. |
 
-## Running it
+## Running with Docker (recommended)
+
+```bash
+cp .env.example .env          # set QS_JWT_SECRET (openssl rand -hex 32) and the QS_*_PASSWORD values
+docker compose up --build     # then open http://localhost:8080
+```
+
+- One image holds the backend, the scanner and the dashboard. It's a multi-stage build: Go and `libpcap-dev` compile the binaries, and the final image is Debian slim with just the binaries (189 MB).
+- Runs as a non-root user. Compose drops all Linux capabilities and adds back only `NET_RAW`. Only the scanner binary carries `cap_net_raw` (`setcap`), so the web server process itself has no capabilities.
+- Scan history is stored in the `qs-data` named volume, so it survives `docker compose down` and rebuilds.
+- `GET /healthz` is used for the container health check.
+- The container needs `NET_RAW`. Without it the scanner binary can't start, because Linux won't run a binary whose file capability it can't grant.
+- The image sets `QS_REQUIRE_JWT_SECRET=true`, so it refuses to start without a real `QS_JWT_SECRET`.
+
+## Running it (without Docker)
 
 **Requirements:** Go 1.26+. For packet capture the scanner needs a capture library and privileges: [Npcap](https://npcap.com/) on Windows (install in *WinPcap API-compatible mode*, run as Administrator), or `libpcap-dev` on Linux/WSL. Without them the scanner still works: it warns and runs a TLS-only scan (everything except `supported_groups`).
 
@@ -59,6 +73,9 @@ All settings come from environment variables. See [`.env.example`](.env.example)
 | `QS_SCANNER_PATH` | Scanner binary. Default `../scanner/scanner` (`../scanner/scanner.exe` on Windows). |
 | `QS_CAPTURE_IFACE` | Capture interface passed to the scanner. Default: auto-detected per target. |
 | `QS_SCANNER_NO_CAPTURE` | `true`: TLS-only scans, so no packet-capture privileges are needed. |
+| `QS_DB_PATH` | SQLite file. Default `./quantumsentry.db` (`/data/quantumsentry.db` in Docker). |
+| `QS_FRONTEND_DIR` | Dashboard files. Default `../frontend`. |
+| `PORT` | Listen port. Default `8080`. |
 
 ### Roles
 
@@ -70,7 +87,7 @@ All settings come from environment variables. See [`.env.example`](.env.example)
 
 ### Known limitations
 
-- The backend has to be started from `backend/`, because it serves the dashboard from `../frontend/`.
+- Without Docker, start the backend from `backend/` (or set `QS_FRONTEND_DIR` and `QS_DB_PATH`).
 - `supported_groups` comes from the scanner's own ClientHello (what the scanner offered), captured on the wire. The server's choice is `selected_group`.
 
 ## Tech stack
