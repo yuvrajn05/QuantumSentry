@@ -19,12 +19,13 @@
 //
 // Usage:
 //
-//	./scanner [--iface <pcap-device>] <host:port>
+//	./scanner [--iface <pcap-device>] [--no-capture] <host:port>
 //
 // Examples:
 //
-//	./scanner google.com:443
-//	./scanner --iface \Device\NPF_{...} example.com:443
+//	./scanner google.com:443              # auto-detects the capture interface
+//	./scanner --iface eth0 example.com:443
+//	./scanner --no-capture example.com:443 # TLS only, no admin/root needed
 package main
 
 import (
@@ -40,6 +41,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"runtime"
 	"strings"
 	"time"
 
@@ -395,210 +397,241 @@ func getPublicKeySize(cert *x509.Certificate) int {
 	}
 }
 
+// ── Packet Capture Helpers ───────────────────────────────────────────────────
+
+// localIPFor returns the local IP address the OS would use to reach host.
+// It "connects" a UDP socket, which only consults the routing table and
+// sends no packets.
+func localIPFor(host, port string) (net.IP, error) {
+	conn, err := net.Dial("udp", net.JoinHostPort(host, port))
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	return conn.LocalAddr().(*net.UDPAddr).IP, nil
+}
+
+// pickDevice chooses the capture device that owns the local IP used to reach
+// the target. This works the same way for Npcap (Windows) and libpcap
+// (Linux/macOS), so no OS-specific device name has to be configured.
+func pickDevice(host, port string) (string, error) {
+	devs, err := pcap.FindAllDevs()
+	if err != nil {
+		return "", err
+	}
+	if len(devs) == 0 {
+		return "", fmt.Errorf("no capture devices found")
+	}
+	if ip, err := localIPFor(host, port); err == nil {
+		for _, d := range devs {
+			for _, a := range d.Addresses {
+				if a.IP.Equal(ip) {
+					return d.Name, nil
+				}
+			}
+		}
+	}
+	if runtime.GOOS == "linux" {
+		return "any", nil // Linux pseudo-device that captures on all interfaces
+	}
+	return devs[0].Name, nil
+}
+
+// openCapture opens a live capture for TCP traffic to/from host:port.
+// A short read timeout (not BlockForever) lets the handle close promptly.
+func openCapture(device, host, port string) (*pcap.Handle, error) {
+	handle, err := pcap.OpenLive(device, 1600, true, 100*time.Millisecond)
+	if err != nil {
+		return nil, err
+	}
+	filter := fmt.Sprintf("tcp and host %s and port %s", host, port)
+	if err := handle.SetBPFFilter(filter); err != nil {
+		handle.Close()
+		return nil, err
+	}
+	return handle, nil
+}
+
+// tlsResult is everything the TLS dial goroutine learns. It is sent back
+// over a channel, so the goroutine never writes variables the capture loop
+// also uses (which would be a data race).
+type tlsResult struct {
+	tlsVersion    string
+	cipherSuite   string
+	selectedGroup string
+	alpn          string
+	publicKeyRef  string
+	localIP       string
+	remoteIP      string
+	cert          CertInfo
+}
+
+// dialTLS performs the TLS handshake and extracts the negotiated parameters
+// and the leaf certificate.
+func dialTLS(target, host string) (*tlsResult, error) {
+	dialer := &net.Dialer{Timeout: 7 * time.Second}
+	conn, err := tls.DialWithDialer(dialer, "tcp", target, &tls.Config{
+		ServerName:         host,
+		InsecureSkipVerify: true, // We inspect; we do not verify
+		// Advertise h2 and http/1.1 so the server negotiates ALPN.
+		NextProtos: []string{"h2", "http/1.1"},
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+
+	state := conn.ConnectionState()
+	if len(state.PeerCertificates) == 0 {
+		return nil, fmt.Errorf("no certificate found")
+	}
+
+	hostOnly := func(addr string) string {
+		if h, _, e := net.SplitHostPort(addr); e == nil {
+			return h
+		}
+		return addr
+	}
+
+	return &tlsResult{
+		tlsVersion:    decodeTLSVersion(state.Version),
+		cipherSuite:   tls.CipherSuiteName(state.CipherSuite),
+		selectedGroup: getCurveName(state.CurveID),
+		alpn:          state.NegotiatedProtocol,
+		publicKeyRef:  generatePublicKeyRef(state.PeerCertificates[0]),
+		localIP:       hostOnly(conn.LocalAddr().String()),
+		remoteIP:      hostOnly(conn.RemoteAddr().String()),
+		cert:          certToInfo(state.PeerCertificates[0]),
+	}, nil
+}
+
 // ── Entry Point ──────────────────────────────────────────────────────────────
 
 func main() {
-	// Variables written by the TLS goroutine / pcap loop and read in the
-	// certCh case handler. Channel synchronisation makes this safe.
-	var (
-		tlsVersion    string
-		cipherSuite   string
-		selectedGroup string
-		alpn          string
-		publicKeyRef  string
-		srcIP         string
-		dstIP         string
-		sni           string
-		groups        []string
-	)
-
 	// ── CLI flags ──────────────────────────────────────────────────────────
 	deviceFlag := flag.String(
 		"iface",
-		`\Device\NPF_{4FE1FF45-8CDB-41C7-B42D-AC126CBD89BF}`,
-		"Npcap/libpcap device name to capture on.\n"+
-			"Run the iface_lister helper to enumerate available devices.",
+		"",
+		"Npcap/libpcap device to capture on (default: auto-detect the\n"+
+			"interface used to reach the target).",
+	)
+	noCapture := flag.Bool(
+		"no-capture",
+		false,
+		"Skip packet capture (no admin/root or Npcap needed). The CBOM is\n"+
+			"built from the TLS handshake only, without supported_groups.",
 	)
 	flag.Parse()
 
 	args := flag.Args()
 	if len(args) < 1 {
-		fmt.Println("Usage: ./scanner [--iface <device>] <host:port>")
+		fmt.Println("Usage: ./scanner [--iface <device>] [--no-capture] <host:port>")
 		fmt.Println("Example: ./scanner google.com:443")
 		return
 	}
 
 	target := args[0]
-	host, _, err := net.SplitHostPort(target)
+	host, port, err := net.SplitHostPort(target)
 	if err != nil {
 		log.Fatal("Invalid target format — expected host:port (e.g. google.com:443)")
 	}
 
-	device := *deviceFlag
-
-	// ── Packet capture setup ───────────────────────────────────────────────
-	// Open a live capture handle on the specified interface.
-	// snaplen=1600 bytes is sufficient to capture the full TLS ClientHello.
-	handle, err := pcap.OpenLive(device, 1600, true, pcap.BlockForever)
-	if err != nil {
-		log.Fatal(err)
+	// ── Packet capture setup (optional) ────────────────────────────────────
+	// Capture lets us read the raw ClientHello (supported groups, SNI). If it
+	// cannot start (no privileges, no Npcap/libpcap device), the scan still
+	// runs using the TLS handshake alone.
+	var packets <-chan gopacket.Packet
+	if !*noCapture {
+		device := *deviceFlag
+		if device == "" {
+			device, err = pickDevice(host, port)
+		}
+		var handle *pcap.Handle
+		if err == nil {
+			handle, err = openCapture(device, host, port)
+		}
+		if err != nil {
+			log.Printf("warning: packet capture unavailable (%v); continuing with TLS-only scan", err)
+		} else {
+			defer handle.Close()
+			packets = gopacket.NewPacketSource(handle, handle.LinkType()).Packets()
+		}
 	}
-	defer handle.Close()
 
-	// BPF filter: only capture TCP traffic to/from the target host on port 443.
-	filter := fmt.Sprintf("tcp and host %s and port 443", host)
-	if err := handle.SetBPFFilter(filter); err != nil {
-		log.Fatal(err)
-	}
+	// Values parsed from the captured ClientHello (owned by this goroutine).
+	var (
+		srcIP, dstIP, sni string
+		groups            []string
+		sawClientHello    bool
+	)
 
-	packetSource := gopacket.NewPacketSource(handle, handle.LinkType())
-
-	certCh := make(chan CertInfo, 1)
+	resultCh := make(chan *tlsResult, 1)
 	errCh := make(chan error, 1)
 
 	// ── TLS dial goroutine ─────────────────────────────────────────────────
-	// We delay 200 ms before dialling so the for-select loop below has time
-	// to start consuming packets. Without this delay the ClientHello would
-	// have already been transmitted before the first read from packetSource.
+	// When capturing, wait 200 ms before dialling so the loop below is
+	// already reading packets when the ClientHello goes out.
 	go func() {
-		time.Sleep(200 * time.Millisecond)
-
-		conn, err := tls.Dial("tcp", target, &tls.Config{
-			ServerName:         host,
-			InsecureSkipVerify: true, // We inspect; we do not verify
-			// Advertise h2 and http/1.1 so the server negotiates ALPN.
-			NextProtos: []string{"h2", "http/1.1"},
-		})
+		if packets != nil {
+			time.Sleep(200 * time.Millisecond)
+		}
+		res, err := dialTLS(target, host)
 		if err != nil {
 			errCh <- err
 			return
 		}
-		defer conn.Close()
-
-		state := conn.ConnectionState()
-
-		// Extract TLS session parameters from the negotiated connection.
-		tlsVersion = decodeTLSVersion(state.Version)
-		cipherSuite = tls.CipherSuiteName(state.CipherSuite)
-		selectedGroup = getCurveName(state.CurveID)
-		alpn = state.NegotiatedProtocol
-
-		// Reliably populate network fields from the connection addresses.
-		// pcap may have already captured these from the wire; we only fill
-		// in blanks so pcap values take priority when available.
-		localAddr := conn.LocalAddr().String()
-		remoteAddr := conn.RemoteAddr().String()
-
-		if srcIP == "" {
-			if h, _, e := net.SplitHostPort(localAddr); e == nil {
-				srcIP = h
-			} else {
-				srcIP = localAddr
-			}
-		}
-		if dstIP == "" {
-			if h, _, e := net.SplitHostPort(remoteAddr); e == nil {
-				dstIP = h
-			} else {
-				dstIP = remoteAddr
-			}
-		}
-		if sni == "" {
-			sni = host // SNI is always the hostname we dialled
-		}
-
-		if len(state.PeerCertificates) == 0 {
-			errCh <- fmt.Errorf("no certificate found")
-			return
-		}
-
-		publicKeyRef = generatePublicKeyRef(state.PeerCertificates[0])
-		certCh <- certToInfo(state.PeerCertificates[0])
+		resultCh <- res
 	}()
 
 	timeout := time.After(8 * time.Second)
+	var result *tlsResult
+	var grace <-chan time.Time // set once the TLS result is in
 
 	// ── Event loop ─────────────────────────────────────────────────────────
+	// Finish when we have the TLS result AND either the ClientHello has been
+	// parsed or a short grace period has passed. Without the grace period the
+	// loop could return before handling an already-captured ClientHello.
+loop:
 	for {
 		select {
-
-		// Inspect every captured packet for TLS handshake content.
-		case packet := <-packetSource.Packets():
-			ipLayer := packet.Layer(layers.LayerTypeIPv4)
-			tcpLayer := packet.Layer(layers.LayerTypeTCP)
-
-			if ipLayer == nil || tcpLayer == nil {
+		case packet, ok := <-packets:
+			if !ok {
+				packets = nil // capture ended; a nil channel is never selected
 				continue
 			}
-
-			ip := ipLayer.(*layers.IPv4)
-			tcp := tcpLayer.(*layers.TCP)
-
-			if len(tcp.Payload) == 0 {
+			var pktSrc, pktDst string
+			if ip4, ok := packet.Layer(layers.LayerTypeIPv4).(*layers.IPv4); ok {
+				pktSrc, pktDst = ip4.SrcIP.String(), ip4.DstIP.String()
+			} else if ip6, ok := packet.Layer(layers.LayerTypeIPv6).(*layers.IPv6); ok {
+				pktSrc, pktDst = ip6.SrcIP.String(), ip6.DstIP.String()
+			} else {
 				continue
 			}
-
+			tcp, ok := packet.Layer(layers.LayerTypeTCP).(*layers.TCP)
+			if !ok || len(tcp.Payload) == 0 {
+				continue
+			}
 			payload := tcp.Payload
-
-			// TLS record header byte 0x16 = Handshake.
-			// Parse the ClientHello to get supported groups and SNI.
-			if payload[0] == 0x16 {
-				srcIP = ip.SrcIP.String()
-				dstIP = ip.DstIP.String()
+			// TLS record type 0x16 = Handshake, handshake type 0x01 = ClientHello.
+			if payload[0] == 0x16 && len(payload) > 5 && payload[5] == 0x01 {
+				srcIP, dstIP = pktSrc, pktDst
 				sni = extractSNI(payload)
 				groups = extractSupportedGroups(payload)
+				sawClientHello = true
+				if result != nil {
+					break loop
+				}
 			}
 
-		// TLS dial completed — assemble and emit the CBOM.
-		case cert := <-certCh:
-			input := cbom.ScanInput{
-				Host: target,
-
-				// Network layer (from pcap or connection fallback)
-				SourceIP:      srcIP,
-				DestinationIP: dstIP,
-				SNI:           sni,
-
-				// TLS session parameters
-				TLSVersion:      tlsVersion,
-				CipherSuite:     cipherSuite,
-				SelectedGroup:   selectedGroup,
-				SupportedGroups: groups,
-				ALPN:            alpn,
-
-				// Certificate fields
-				Subject: cert.Subject,
-				Issuer:  cert.Issuer,
-
-				ValidFrom: cert.NotBefore.Format(time.RFC3339),
-				ValidTo:   cert.NotAfter.Format(time.RFC3339),
-
-				SerialNumber: cert.SerialNumber,
-
-				SignatureAlgorithm: cert.SignatureAlgorithm,
-
-				PublicKeyAlgorithm: cert.PublicKeyAlgorithm,
-				PublicKeySize:      cert.PublicKeySize,
-
-				IsCA: cert.IsCA,
-
-				DNSNames:   cert.DNSNames,
-				DNSCount:   len(cert.DNSNames),
-				PrimaryDNS: firstOrEmpty(cert.DNSNames),
-
-				KeyUsage:    []string{cert.KeyUsage},
-				ExtKeyUsage: []string{},
-
-				OIDs: cert.ExtensionOIDs,
-
-				PublicKeyRef: publicKeyRef,
+		case res := <-resultCh:
+			result = res
+			if packets == nil || sawClientHello {
+				break loop
 			}
+			grace = time.After(500 * time.Millisecond)
 
-			// Build the CBOM and emit it as indented JSON to stdout.
-			cbomObj := cbom.BuildFromScan(input)
-			jsonBytes, _ := json.MarshalIndent(cbomObj, "", "  ")
-			fmt.Println(string(jsonBytes))
-			return
+		case <-grace:
+			break loop
 
 		// TLS dial failed (e.g. connection refused, certificate error).
 		case err := <-errCh:
@@ -607,8 +640,71 @@ func main() {
 
 		// Hard timeout — prevent hanging indefinitely on filtered ports.
 		case <-timeout:
+			if result != nil {
+				break loop
+			}
 			fmt.Println(`{"error":"Timeout: scan did not complete within 8s"}`)
 			return
 		}
 	}
+
+	// Network fields: prefer the captured values, fall back to the connection.
+	if srcIP == "" {
+		srcIP = result.localIP
+	}
+	if dstIP == "" {
+		dstIP = result.remoteIP
+	}
+	if sni == "" {
+		sni = host // SNI is always the hostname we dialled
+	}
+
+	cert := result.cert
+	input := cbom.ScanInput{
+		Host: target,
+
+		// Network layer (from pcap or connection fallback)
+		SourceIP:      srcIP,
+		DestinationIP: dstIP,
+		SNI:           sni,
+
+		// TLS session parameters
+		TLSVersion:      result.tlsVersion,
+		CipherSuite:     result.cipherSuite,
+		SelectedGroup:   result.selectedGroup,
+		SupportedGroups: groups,
+		ALPN:            result.alpn,
+
+		// Certificate fields
+		Subject: cert.Subject,
+		Issuer:  cert.Issuer,
+
+		ValidFrom: cert.NotBefore.Format(time.RFC3339),
+		ValidTo:   cert.NotAfter.Format(time.RFC3339),
+
+		SerialNumber: cert.SerialNumber,
+
+		SignatureAlgorithm: cert.SignatureAlgorithm,
+
+		PublicKeyAlgorithm: cert.PublicKeyAlgorithm,
+		PublicKeySize:      cert.PublicKeySize,
+
+		IsCA: cert.IsCA,
+
+		DNSNames:   cert.DNSNames,
+		DNSCount:   len(cert.DNSNames),
+		PrimaryDNS: firstOrEmpty(cert.DNSNames),
+
+		KeyUsage:    []string{cert.KeyUsage},
+		ExtKeyUsage: []string{},
+
+		OIDs: cert.ExtensionOIDs,
+
+		PublicKeyRef: result.publicKeyRef,
+	}
+
+	// Build the CBOM and emit it as indented JSON to stdout.
+	cbomObj := cbom.BuildFromScan(input)
+	jsonBytes, _ := json.MarshalIndent(cbomObj, "", "  ")
+	fmt.Println(string(jsonBytes))
 }
