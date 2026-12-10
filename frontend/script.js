@@ -242,7 +242,7 @@ async function loadHome() {
 
   // Fetch history once — reuse for expiry + IPv4/v6
   let histData = {};
-  try { histData = await api('GET', '/history'); } catch {}
+  try { histData = await fetchScans(); } catch {}
   const scans = histData.scans || [];
 
   // ── IPv4 / IPv6 breakdown doughnut ────────────────────────────
@@ -304,6 +304,10 @@ function loadIPChart(scans) {
 async function loadCertExpiryList(scans) {
   const el = document.getElementById('homeCertExpiry');
   if (!el) return;
+  if (!canReadHistory()) {
+    el.innerHTML = '<div style="color:#888;font-size:12px;">Certificate details are visible to admin and auditor accounts.</div>';
+    return;
+  }
 
   // Fetch full CBOM for each scan to get valid_to dates
   const now = Date.now();
@@ -392,7 +396,7 @@ async function homeRunScan() {
 // ── PAGE: ASSET INVENTORY ─────────────────────────────────────────
 async function loadInventory() {
   let histData = {};
-  try { histData = await api('GET', '/history'); } catch {}
+  try { histData = await fetchScans(); } catch {}
   const scans = histData.scans || [];
 
   // Count expiring certs (<90 days) from scan data
@@ -427,7 +431,7 @@ async function invScanAll() {
   const btn    = document.getElementById('scanAllBtn');
   const status = document.getElementById('invScanStatus');
   let histData = {};
-  try { histData = await api('GET', '/history'); } catch {}
+  try { histData = await fetchScans(); } catch {}
   const targets = [...new Set((histData.scans || []).map(s => s.target))];
   if (!targets.length) {
     setStatus(status, 'error', '❌ No assets found. Scan at least one target first.');
@@ -467,7 +471,9 @@ function renderInventoryTable(scans) {
       <td style="max-width:180px;word-break:break-all;font-size:11px;">${esc(kem)}</td>
       <td><span class="badge ${vc}">${esc(s.verdict_label || s.verdict)}</span></td>
       <td>${risk}</td>
-      <td><button class="tbl-btn" onclick="openCBOMModal('${esc(s.id)}','${esc(s.target)}')">📊 CBOM</button></td>
+      <td>${s.id
+        ? `<button class="tbl-btn" onclick="openCBOMModal('${esc(s.id)}','${esc(s.target)}')">📊 CBOM</button>`
+        : '<span title="Full CBOM: admin or auditor only" style="color:#888">—</span>'}</td>
     </tr>`;
   }).join('');
 }
@@ -892,6 +898,31 @@ function closeCBOMModal(e) {
     document.getElementById('cbomModal').classList.add('hidden');
 }
 
+// ── Scan list for every role ──────────────────────────────────────
+// GET /history is for admin and auditor only. Viewers instead get the
+// latest result per asset from GET /posture, renamed to the same fields.
+// Those rows carry no scan id, so viewers can't open the full CBOM or the
+// certificate details behind it.
+function canReadHistory() {
+  return !!CURRENT_USER && ['admin', 'auditor'].includes(CURRENT_USER.role);
+}
+
+async function fetchScans() {
+  if (canReadHistory()) return api('GET', '/history');
+  const posture = await api('GET', '/posture');
+  return {
+    scans: (posture.assets || []).map(a => ({
+      id: null,
+      target: a.target,
+      timestamp: a.timestamp,
+      verdict: a.verdict,
+      verdict_label: a.verdict_label,
+      tls_version: a.tls_version,
+      selected_group: a.kem_group,
+    })),
+  };
+}
+
 // ── Audit Log Modal (admin / auditor) ─────────────────────────────
 // Shows the latest 200 entries from GET /audit and exports them as CSV.
 let _auditEntries = [];
@@ -1054,7 +1085,7 @@ async function initNetworkMap() {
 
   // Fetch scan history for real PQC colors
   let scans = [];
-  try { const h = await api('GET', '/history'); scans = h.scans || []; } catch {}
+  try { const h = await fetchScans(); scans = h.scans || []; } catch {}
 
   const nodes = [], links = [], idSet = new Set();
   const addNode = n => { if (!idSet.has(n.id)) { idSet.add(n.id); nodes.push(n); } };
@@ -1155,7 +1186,7 @@ async function initGeoMap() {
 
   // Pull real scan data to augment live counts
   let scans = [];
-  try { const h = await api('GET', '/history'); scans = h.scans || []; } catch {}
+  try { const h = await fetchScans(); scans = h.scans || []; } catch {}
 
   const liveCounts = { india:0, us:0, eu:0, apac:0 };
   scans.forEach(s => {
