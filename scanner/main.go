@@ -243,8 +243,10 @@ func extractSupportedGroups(payload []byte) []string {
 			}
 			listLen := int(handshake[idx])<<8 | int(handshake[idx+1])
 			pos := idx + 2
+			// Never read past this extension, whatever length the packet claims.
+			listEnd := min(pos+listLen, idx+extSize)
 
-			for pos+1 < idx+2+listLen {
+			for pos+1 < listEnd {
 				groupID := uint16(handshake[pos])<<8 | uint16(handshake[pos+1])
 				groups = append(groups, getGroupName(groupID))
 				pos += 2
