@@ -508,6 +508,8 @@ func dialTLS(target, host string) (*tlsResult, error) {
 // ── Entry Point ──────────────────────────────────────────────────────────────
 
 func main() {
+	log.SetFlags(0) // plain messages on stderr; the backend relays them to the API
+
 	// ── CLI flags ──────────────────────────────────────────────────────────
 	deviceFlag := flag.String(
 		"iface",
@@ -634,17 +636,16 @@ loop:
 			break loop
 
 		// TLS dial failed (e.g. connection refused, certificate error).
+		// Exit non-zero so callers can tell a failed scan from a CBOM.
 		case err := <-errCh:
-			log.Println("TLS error:", err)
-			return
+			log.Fatal("TLS error: ", err)
 
 		// Hard timeout — prevent hanging indefinitely on filtered ports.
 		case <-timeout:
 			if result != nil {
 				break loop
 			}
-			fmt.Println(`{"error":"Timeout: scan did not complete within 8s"}`)
-			return
+			log.Fatal("Timeout: scan did not complete within 8s")
 		}
 	}
 
