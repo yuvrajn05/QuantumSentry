@@ -23,8 +23,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -73,8 +76,8 @@ func main() {
 		// ── GET /scan?target=<host:port> ──────────────────────────────────────
 		protected.GET("/scan", RequireRole("admin", "viewer"), func(c *gin.Context) {
 			target := c.Query("target")
-			if target == "" {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "target query param required"})
+			if err := validateTarget(target); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 				return
 			}
 			cbomBytes, err := runScan(target)
@@ -89,7 +92,7 @@ func main() {
 		// ── POST /scan/bulk ────────────────────────────────────────────────────
 		// Body: { "targets": ["google.com:443", "cloudflare.com:443", ...] }
 		// Runs up to 3 scans concurrently; returns array of CBOM results.
-		r.POST("/scan/bulk", func(c *gin.Context) {
+		protected.POST("/scan/bulk", RequireRole("admin", "viewer"), func(c *gin.Context) {
 			var req struct {
 				Targets []string `json:"targets"`
 			}
@@ -105,6 +108,10 @@ func main() {
 				t = strings.TrimSpace(t)
 				if t == "" || seen[t] {
 					continue
+				}
+				if err := validateTarget(t); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": t + ": " + err.Error()})
+					return
 				}
 				seen[t] = true
 				targets = append(targets, t)
@@ -222,6 +229,23 @@ func runScan(target string) ([]byte, error) {
 		return nil, err
 	}
 	return out.Bytes(), nil
+}
+
+// validateTarget checks that a scan target is a plain "host:port".
+// It rejects values that the scanner's flag parser would treat as options
+// (a leading "-"), and anything with whitespace or a non-numeric port.
+func validateTarget(target string) error {
+	host, port, err := net.SplitHostPort(target)
+	if err != nil || host == "" {
+		return errors.New("target must be host:port (e.g. example.com:443)")
+	}
+	if strings.HasPrefix(host, "-") || strings.ContainsAny(host, " \t\r\n/") {
+		return errors.New("invalid host in target")
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return errors.New("invalid port in target")
+	}
+	return nil
 }
 
 // cbomMeta is the minimal CBOM shape needed for DB persistence.
