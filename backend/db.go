@@ -46,10 +46,10 @@
 //
 // Retention
 // ─────────
-//   No automatic pruning. For production deployments, implement a scheduled
-//   DELETE WHERE scanned_at < (NOW - 90 days) for GDPR/data-minimisation.
+//
+//	No automatic pruning. For production deployments, implement a scheduled
+//	DELETE WHERE scanned_at < (NOW - 90 days) for GDPR/data-minimisation.
 package main
-
 
 import (
 	"database/sql"

@@ -25,15 +25,15 @@ import (
 
 // StatsResponse is the payload for GET /stats.
 type StatsResponse struct {
-	TotalScans      int `json:"total_scans"`
-	SafeCount       int `json:"safe_count"`
-	HybridCount     int `json:"hybrid_count"`
-	VulnCount       int `json:"vuln_count"`
-	TLS13Count      int `json:"tls13_count"`
-	TLS12Count      int `json:"tls12_count"`
-	ExpiringCerts   int `json:"expiring_certs"`   // certs expiring within 30 days
-	HighRiskAssets  int `json:"high_risk_assets"` // vuln verdict count (same as VulnCount here)
-	RecentScans     int `json:"recent_scans"`     // scans in last 7 days
+	TotalScans     int `json:"total_scans"`
+	SafeCount      int `json:"safe_count"`
+	HybridCount    int `json:"hybrid_count"`
+	VulnCount      int `json:"vuln_count"`
+	TLS13Count     int `json:"tls13_count"`
+	TLS12Count     int `json:"tls12_count"`
+	ExpiringCerts  int `json:"expiring_certs"`   // certs expiring within 30 days
+	HighRiskAssets int `json:"high_risk_assets"` // vuln verdict count (same as VulnCount here)
+	RecentScans    int `json:"recent_scans"`     // scans in last 7 days
 }
 
 // handleStats aggregates high-level KPIs from the scans table.
@@ -68,16 +68,16 @@ func handleStats(c *gin.Context) {
 
 // CBOMSummaryResponse is the payload for GET /cbom/summary.
 type CBOMSummaryResponse struct {
-	CipherUsage   map[string]int `json:"cipher_usage"`   // cipher_suite → count
-	KeyLengths    map[string]int `json:"key_lengths"`     // "2048 bits" → count
-	TopCAs        map[string]int `json:"top_cas"`         // issuer CN → count
-	TLSVersions   map[string]int `json:"tls_versions"`    // "TLS 1.3" → count
-	KEMGroups     map[string]int `json:"kem_groups"`      // selected_group → count
-	WeakCrypto    int            `json:"weak_crypto"`     // count of TLS 1.2 / short keys
+	CipherUsage   map[string]int `json:"cipher_usage"` // cipher_suite → count
+	KeyLengths    map[string]int `json:"key_lengths"`  // "2048 bits" → count
+	TopCAs        map[string]int `json:"top_cas"`      // issuer CN → count
+	TLSVersions   map[string]int `json:"tls_versions"` // "TLS 1.3" → count
+	KEMGroups     map[string]int `json:"kem_groups"`   // selected_group → count
+	WeakCrypto    int            `json:"weak_crypto"`  // count of TLS 1.2 / short keys
 	ActiveCerts   int            `json:"active_certs"`
 	TotalSurveyed int            `json:"total_surveyed"`
-	Expiring90    int            `json:"expiring_90"`     // certs expiring within 90 days
-	Expiring30    int            `json:"expiring_30"`     // certs expiring within 30 days
+	Expiring90    int            `json:"expiring_90"` // certs expiring within 90 days
+	Expiring30    int            `json:"expiring_30"` // certs expiring within 30 days
 }
 
 // handleCBOMSummary iterates all CBOM JSON blobs and aggregates cryptographic data.
@@ -192,11 +192,11 @@ func keyBucket(bits int) string {
 
 // PostureResponse is the payload for GET /posture.
 type PostureResponse struct {
-	Elite    int           `json:"elite"`    // safe verdict count
-	Standard int           `json:"standard"` // hybrid verdict count
-	Legacy   int           `json:"legacy"`   // vuln with TLS 1.2
-	Critical int           `json:"critical"` // vuln with TLS 1.0/1.1
-	Total    int           `json:"total"`
+	Elite    int            `json:"elite"`    // safe verdict count
+	Standard int            `json:"standard"` // hybrid verdict count
+	Legacy   int            `json:"legacy"`   // vuln with TLS 1.2
+	Critical int            `json:"critical"` // vuln with TLS 1.0/1.1
+	Total    int            `json:"total"`
 	Assets   []AssetPosture `json:"assets"`
 }
 

@@ -478,15 +478,15 @@ func main() {
 		state := conn.ConnectionState()
 
 		// Extract TLS session parameters from the negotiated connection.
-		tlsVersion    = decodeTLSVersion(state.Version)
-		cipherSuite   = tls.CipherSuiteName(state.CipherSuite)
+		tlsVersion = decodeTLSVersion(state.Version)
+		cipherSuite = tls.CipherSuiteName(state.CipherSuite)
 		selectedGroup = getCurveName(state.CurveID)
-		alpn          = state.NegotiatedProtocol
+		alpn = state.NegotiatedProtocol
 
 		// Reliably populate network fields from the connection addresses.
 		// pcap may have already captured these from the wire; we only fill
 		// in blanks so pcap values take priority when available.
-		localAddr  := conn.LocalAddr().String()
+		localAddr := conn.LocalAddr().String()
 		remoteAddr := conn.RemoteAddr().String()
 
 		if srcIP == "" {
@@ -524,14 +524,14 @@ func main() {
 
 		// Inspect every captured packet for TLS handshake content.
 		case packet := <-packetSource.Packets():
-			ipLayer  := packet.Layer(layers.LayerTypeIPv4)
+			ipLayer := packet.Layer(layers.LayerTypeIPv4)
 			tcpLayer := packet.Layer(layers.LayerTypeTCP)
 
 			if ipLayer == nil || tcpLayer == nil {
 				continue
 			}
 
-			ip  := ipLayer.(*layers.IPv4)
+			ip := ipLayer.(*layers.IPv4)
 			tcp := tcpLayer.(*layers.TCP)
 
 			if len(tcp.Payload) == 0 {
@@ -543,9 +543,9 @@ func main() {
 			// TLS record header byte 0x16 = Handshake.
 			// Parse the ClientHello to get supported groups and SNI.
 			if payload[0] == 0x16 {
-				srcIP  = ip.SrcIP.String()
-				dstIP  = ip.DstIP.String()
-				sni    = extractSNI(payload)
+				srcIP = ip.SrcIP.String()
+				dstIP = ip.DstIP.String()
+				sni = extractSNI(payload)
 				groups = extractSupportedGroups(payload)
 			}
 

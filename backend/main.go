@@ -70,141 +70,141 @@ func main() {
 	// ── Protected routes ──────────────────────────────────────────────────
 	protected := r.Group("/", AuthMiddleware())
 	{
-	// ── GET /scan?target=<host:port> ──────────────────────────────────────
-	protected.GET("/scan", RequireRole("admin", "viewer"), func(c *gin.Context) {
-		target := c.Query("target")
-		if target == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "target query param required"})
-			return
-		}
-		cbomBytes, err := runScan(target)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-		persistScan(target, cbomBytes)
-		c.Data(http.StatusOK, "application/json", cbomBytes)
-	})
-
-	// ── POST /scan/bulk ────────────────────────────────────────────────────
-	// Body: { "targets": ["google.com:443", "cloudflare.com:443", ...] }
-	// Runs up to 3 scans concurrently; returns array of CBOM results.
-	r.POST("/scan/bulk", func(c *gin.Context) {
-		var req struct {
-			Targets []string `json:"targets"`
-		}
-		if err := c.ShouldBindJSON(&req); err != nil || len(req.Targets) == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "body must be {\"targets\":[\"host:port\",...]}"})
-			return
-		}
-
-		// Deduplicate and cap at 20 targets per request
-		seen := map[string]bool{}
-		var targets []string
-		for _, t := range req.Targets {
-			t = strings.TrimSpace(t)
-			if t == "" || seen[t] {
-				continue
+		// ── GET /scan?target=<host:port> ──────────────────────────────────────
+		protected.GET("/scan", RequireRole("admin", "viewer"), func(c *gin.Context) {
+			target := c.Query("target")
+			if target == "" {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "target query param required"})
+				return
 			}
-			seen[t] = true
-			targets = append(targets, t)
-			if len(targets) >= 20 {
-				break
+			cbomBytes, err := runScan(target)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
 			}
-		}
-
-		type Result struct {
-			Target string          `json:"target"`
-			Status string          `json:"status"` // "ok" | "error"
-			Error  string          `json:"error,omitempty"`
-			CBOM   json.RawMessage `json:"cbom,omitempty"`
-		}
-
-		results := make([]Result, len(targets))
-
-		// Semaphore to cap concurrency at 3 simultaneous scans
-		sem := make(chan struct{}, 3)
-		var wg sync.WaitGroup
-
-		for i, target := range targets {
-			wg.Add(1)
-			go func(idx int, tgt string) {
-				defer wg.Done()
-				sem <- struct{}{}        // acquire
-				defer func() { <-sem }() // release
-
-				cbomBytes, err := runScan(tgt)
-				if err != nil {
-					results[idx] = Result{Target: tgt, Status: "error", Error: err.Error()}
-					return
-				}
-				persistScan(tgt, cbomBytes)
-				results[idx] = Result{Target: tgt, Status: "ok", CBOM: json.RawMessage(cbomBytes)}
-			}(i, target)
-		}
-
-		wg.Wait()
-		c.JSON(http.StatusOK, gin.H{
-			"total":   len(targets),
-			"results": results,
+			persistScan(target, cbomBytes)
+			c.Data(http.StatusOK, "application/json", cbomBytes)
 		})
-	})
 
-	// ── GET /history ─────────────────────────────────────────────────────
-	protected.GET("/history", RequireRole("admin", "auditor"), func(c *gin.Context) {
-		records, err := GetHistory(50)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-		if records == nil {
-			records = []ScanRecord{}
-		}
-		c.JSON(http.StatusOK, gin.H{"scans": records})
-	})
+		// ── POST /scan/bulk ────────────────────────────────────────────────────
+		// Body: { "targets": ["google.com:443", "cloudflare.com:443", ...] }
+		// Runs up to 3 scans concurrently; returns array of CBOM results.
+		r.POST("/scan/bulk", func(c *gin.Context) {
+			var req struct {
+				Targets []string `json:"targets"`
+			}
+			if err := c.ShouldBindJSON(&req); err != nil || len(req.Targets) == 0 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "body must be {\"targets\":[\"host:port\",...]}"})
+				return
+			}
 
-	// ── GET /history/:id ─────────────────────────────────────────────────
-	protected.GET("/history/:id", RequireRole("admin", "auditor"), func(c *gin.Context) {
-		rec, err := GetScanByID(c.Param("id"))
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-		if rec == nil {
-			c.JSON(http.StatusNotFound, gin.H{"error": "scan not found"})
-			return
-		}
-		c.Data(http.StatusOK, "application/json", []byte(rec.CBOMJson))
-	})
+			// Deduplicate and cap at 20 targets per request
+			seen := map[string]bool{}
+			var targets []string
+			for _, t := range req.Targets {
+				t = strings.TrimSpace(t)
+				if t == "" || seen[t] {
+					continue
+				}
+				seen[t] = true
+				targets = append(targets, t)
+				if len(targets) >= 20 {
+					break
+				}
+			}
 
-	// ── GET /audit ───────────────────────────────────────────────────────
-	protected.GET("/audit", RequireRole("admin", "auditor"), func(c *gin.Context) {
-		entries, err := GetAuditLog(200)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-		if entries == nil {
-			entries = []AuditRecord{}
-		}
-		c.JSON(http.StatusOK, gin.H{"entries": entries})
-	})
+			type Result struct {
+				Target string          `json:"target"`
+				Status string          `json:"status"` // "ok" | "error"
+				Error  string          `json:"error,omitempty"`
+				CBOM   json.RawMessage `json:"cbom,omitempty"`
+			}
 
-	// ── GET /stats ──────────────────────────────────────────────────────
-	// Returns high-level KPI counters for the Home dashboard.
-	protected.GET("/stats", RequireRole("admin", "auditor", "viewer"), handleStats)
+			results := make([]Result, len(targets))
 
-	// ── GET /cbom/summary ───────────────────────────────────────────────
-	// Returns aggregated cipher, key-length, CA, and TLS version data.
-	protected.GET("/cbom/summary", RequireRole("admin", "auditor", "viewer"), handleCBOMSummary)
+			// Semaphore to cap concurrency at 3 simultaneous scans
+			sem := make(chan struct{}, 3)
+			var wg sync.WaitGroup
 
-	// ── GET /posture ────────────────────────────────────────────────────
-	// Returns PQC compliance tier breakdown across all scanned assets.
-	protected.GET("/posture", RequireRole("admin", "auditor", "viewer"), handlePosture)
+			for i, target := range targets {
+				wg.Add(1)
+				go func(idx int, tgt string) {
+					defer wg.Done()
+					sem <- struct{}{}        // acquire
+					defer func() { <-sem }() // release
 
-	// ── GET /cyber-rating ───────────────────────────────────────────────
-	// Returns enterprise-level 0-1000 cyber rating + per-target scores.
-	protected.GET("/cyber-rating", RequireRole("admin", "auditor", "viewer"), handleCyberRating)
+					cbomBytes, err := runScan(tgt)
+					if err != nil {
+						results[idx] = Result{Target: tgt, Status: "error", Error: err.Error()}
+						return
+					}
+					persistScan(tgt, cbomBytes)
+					results[idx] = Result{Target: tgt, Status: "ok", CBOM: json.RawMessage(cbomBytes)}
+				}(i, target)
+			}
+
+			wg.Wait()
+			c.JSON(http.StatusOK, gin.H{
+				"total":   len(targets),
+				"results": results,
+			})
+		})
+
+		// ── GET /history ─────────────────────────────────────────────────────
+		protected.GET("/history", RequireRole("admin", "auditor"), func(c *gin.Context) {
+			records, err := GetHistory(50)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			if records == nil {
+				records = []ScanRecord{}
+			}
+			c.JSON(http.StatusOK, gin.H{"scans": records})
+		})
+
+		// ── GET /history/:id ─────────────────────────────────────────────────
+		protected.GET("/history/:id", RequireRole("admin", "auditor"), func(c *gin.Context) {
+			rec, err := GetScanByID(c.Param("id"))
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			if rec == nil {
+				c.JSON(http.StatusNotFound, gin.H{"error": "scan not found"})
+				return
+			}
+			c.Data(http.StatusOK, "application/json", []byte(rec.CBOMJson))
+		})
+
+		// ── GET /audit ───────────────────────────────────────────────────────
+		protected.GET("/audit", RequireRole("admin", "auditor"), func(c *gin.Context) {
+			entries, err := GetAuditLog(200)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			if entries == nil {
+				entries = []AuditRecord{}
+			}
+			c.JSON(http.StatusOK, gin.H{"entries": entries})
+		})
+
+		// ── GET /stats ──────────────────────────────────────────────────────
+		// Returns high-level KPI counters for the Home dashboard.
+		protected.GET("/stats", RequireRole("admin", "auditor", "viewer"), handleStats)
+
+		// ── GET /cbom/summary ───────────────────────────────────────────────
+		// Returns aggregated cipher, key-length, CA, and TLS version data.
+		protected.GET("/cbom/summary", RequireRole("admin", "auditor", "viewer"), handleCBOMSummary)
+
+		// ── GET /posture ────────────────────────────────────────────────────
+		// Returns PQC compliance tier breakdown across all scanned assets.
+		protected.GET("/posture", RequireRole("admin", "auditor", "viewer"), handlePosture)
+
+		// ── GET /cyber-rating ───────────────────────────────────────────────
+		// Returns enterprise-level 0-1000 cyber rating + per-target scores.
+		protected.GET("/cyber-rating", RequireRole("admin", "auditor", "viewer"), handleCyberRating)
 	} // end protected group
 
 	r.Run(":8080")
@@ -262,12 +262,16 @@ func verdictFromMeta(meta cbomMeta) (string, string) {
 	}
 	group := meta.Assets[0].Protocols[0].SelectedGroup
 	purePQ := []string{"MLKEM512", "MLKEM768", "MLKEM1024"}
-	hybrid  := []string{"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"}
+	hybrid := []string{"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"}
 	for _, g := range purePQ {
-		if group == g { return "safe", "Post-Quantum Safe" }
+		if group == g {
+			return "safe", "Post-Quantum Safe"
+		}
 	}
 	for _, g := range hybrid {
-		if group == g { return "hybrid", "Hybrid PQ — Partially Safe" }
+		if group == g {
+			return "hybrid", "Hybrid PQ — Partially Safe"
+		}
 	}
 	return "vuln", "Quantum Vulnerable"
 }

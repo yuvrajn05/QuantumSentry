@@ -4,16 +4,18 @@
 // for the QuantumSentry backend.
 //
 // Roles:
-//   admin   — full access: scan, bulk scan, view history, view audit, manage users
-//   auditor — read-only: view history, view audit (cannot trigger scans)
-//   viewer  — scan only: can run scans, see results (cannot see audit trail)
+//
+//	admin   — full access: scan, bulk scan, view history, view audit, manage users
+//	auditor — read-only: view history, view audit (cannot trigger scans)
+//	viewer  — scan only: can run scans, see results (cannot see audit trail)
 //
 // Configuration (environment variables, see .env.example):
-//   QS_JWT_SECRET          — HS256 signing key (32+ random characters)
-//   QS_REQUIRE_JWT_SECRET  — "true": refuse to start if QS_JWT_SECRET is unset
-//   QS_ADMIN_PASSWORD, QS_AUDITOR_PASSWORD, QS_VIEWER_PASSWORD
-//                          — seed passwords; an account is only created if its
-//                            variable is set. No passwords are hard-coded.
+//
+//	QS_JWT_SECRET          — HS256 signing key (32+ random characters)
+//	QS_REQUIRE_JWT_SECRET  — "true": refuse to start if QS_JWT_SECRET is unset
+//	QS_ADMIN_PASSWORD, QS_AUDITOR_PASSWORD, QS_VIEWER_PASSWORD
+//	                       — seed passwords; an account is only created if its
+//	                         variable is set. No passwords are hard-coded.
 //
 // Token TTL: 24 hours. Stored in browser localStorage as "qs_token".
 package main
@@ -58,15 +60,14 @@ func getJWTSecret() []byte {
 
 var jwtSecret = getJWTSecret()
 
-
 // ── User model ────────────────────────────────────────────────────────────────
 
 // User represents a QuantumSentry dashboard user.
 type User struct {
 	ID           int64  `json:"id"`
 	Username     string `json:"username"`
-	Role         string `json:"role"`           // "admin" | "auditor" | "viewer"
-	PasswordHash string `json:"-"`              // never serialised to JSON
+	Role         string `json:"role"` // "admin" | "auditor" | "viewer"
+	PasswordHash string `json:"-"`    // never serialised to JSON
 }
 
 // ── DB helpers ────────────────────────────────────────────────────────────────

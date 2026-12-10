@@ -1,44 +1,44 @@
 package cbom
 
 type ScanInput struct {
-    Host string
+	Host string
 
-    // Network layer
-    SourceIP      string
-    DestinationIP string
-    SNI           string
+	// Network layer
+	SourceIP      string
+	DestinationIP string
+	SNI           string
 
-    // TLS
-    TLSVersion      string
-    CipherSuite     string
-    SelectedGroup   string
-    SupportedGroups []string
-    ALPN            string
+	// TLS
+	TLSVersion      string
+	CipherSuite     string
+	SelectedGroup   string
+	SupportedGroups []string
+	ALPN            string
 
-    // Certificate
-    Subject string
-    Issuer  string
+	// Certificate
+	Subject string
+	Issuer  string
 
-    ValidFrom string
-    ValidTo   string
+	ValidFrom string
+	ValidTo   string
 
-    SerialNumber string
+	SerialNumber string
 
-    SignatureAlgorithm string
+	SignatureAlgorithm string
 
-    PublicKeyAlgorithm string
-    PublicKeySize      int
+	PublicKeyAlgorithm string
+	PublicKeySize      int
 
-    IsCA bool
+	IsCA bool
 
-    DNSNames   []string
-    DNSCount   int
-    PrimaryDNS string
+	DNSNames   []string
+	DNSCount   int
+	PrimaryDNS string
 
-    KeyUsage    []string
-    ExtKeyUsage []string
+	KeyUsage    []string
+	ExtKeyUsage []string
 
-    OIDs []string
+	OIDs []string
 
-    PublicKeyRef string
+	PublicKeyRef string
 }

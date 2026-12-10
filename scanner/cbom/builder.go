@@ -73,7 +73,7 @@ func BuildFromScan(input ScanInput) ScanRun {
 		AssetType:      "key",
 		Name:           keyName,
 		ID:             input.PublicKeyRef, // same SHA-256 fingerprint
-		Value:          "",                // never stored — security best practice
+		Value:          "",                 // never stored — security best practice
 		Size:           input.PublicKeySize,
 		Algorithm:      input.PublicKeyAlgorithm,
 		State:          keyState,
