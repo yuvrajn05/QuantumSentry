@@ -1,6 +1,6 @@
 # QuantumSentry
 
-[![CI](https://github.com/yuvrajn05/quantumsentry/actions/workflows/ci.yml/badge.svg)](https://github.com/yuvrajn05/quantumsentry/actions/workflows/ci.yml)
+[![CI](https://github.com/yuvrajn05/QuantumSentry/actions/workflows/ci.yml/badge.svg)](https://github.com/yuvrajn05/QuantumSentry/actions/workflows/ci.yml)
 
 A TLS and post-quantum-cryptography (PQC) posture scanner built for the **PSB Cybersecurity Hackathon 2026** (Punjab National Bank problem statement).
 
