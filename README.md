@@ -139,6 +139,38 @@ docker compose up --build     # then open http://localhost:8080
 - **Health check:** `GET /healthz` checks the database connection.
 - **No default secret:** the image refuses to start without a real `QS_JWT_SECRET` (`QS_REQUIRE_JWT_SECRET=true`).
 
+### On Kubernetes (kind)
+
+The manifests in [`k8s/`](k8s/) run the same image on a local [kind](https://kind.sigs.k8s.io/) cluster. You need Docker, `kind` and `kubectl`.
+
+```bash
+kind create cluster --name qs
+docker build -t quantumsentry:dev .
+kind load docker-image quantumsentry:dev --name qs   # copy the local image into the cluster
+
+kubectl apply -f k8s/namespace.yaml
+kubectl -n quantumsentry create secret generic quantumsentry-secrets \
+  --from-literal=QS_JWT_SECRET="$(openssl rand -hex 32)" \
+  --from-literal=QS_ADMIN_PASSWORD='choose-a-password'
+kubectl apply -f k8s/
+
+kubectl -n quantumsentry rollout status deployment/quantumsentry
+kubectl -n quantumsentry port-forward service/quantumsentry 8080:80   # then open http://localhost:8080
+```
+
+| File | What it does |
+|---|---|
+| `namespace.yaml` | Puts everything in a `quantumsentry` namespace, so `kubectl delete namespace quantumsentry` removes it all. |
+| `configmap.yaml` | Non-secret settings, passed in as environment variables. |
+| *(Secret)* | Created with `kubectl create secret` above, so no secret is ever stored in the repo. |
+| `pvc.yaml` | A 1 GiB volume for the SQLite database, so data survives pod restarts. |
+| `deployment.yaml` | Runs one pod: non-root user, read-only root filesystem, all capabilities dropped except `NET_RAW`, CPU/memory limits, and readiness and liveness probes on `/healthz`. |
+| `service.yaml` | A stable in-cluster address for the pod. |
+
+Design choices:
+- **One replica, `Recreate` updates:** SQLite is one file with one writer. Running more replicas would need a server database first.
+- **`allowPrivilegeEscalation` stays on:** setting it to `false` turns on Linux's `no_new_privs`, which stops the scanner's file capability from working. The scanner then prints `packet capture unavailable … Operation not permitted` and falls back to TLS-only scans. I checked this with `docker run --security-opt no-new-privileges`.
+
 ### Without Docker
 
 **Requirements:** Go 1.26+. For packet capture you also need libpcap (`libpcap-dev` on Linux/WSL) or [Npcap](https://npcap.com/) on Windows (install it in *WinPcap API-compatible mode* and run as Administrator). Without them the scanner still works: it warns and runs a TLS-only scan.
@@ -288,4 +320,4 @@ How the demo is set up:
 
 ## Tech stack
 
-Go · Gin · JWT (golang-jwt) · bcrypt · SQLite (modernc, pure Go) · gopacket + libpcap/Npcap · Docker · GitHub Actions · Render · JavaScript · Chart.js · D3.js · jsPDF
+Go · Gin · JWT (golang-jwt) · bcrypt · SQLite (modernc, pure Go) · gopacket + libpcap/Npcap · Docker · Kubernetes (kind) · GitHub Actions · Render · JavaScript · Chart.js · D3.js · jsPDF
