@@ -1,0 +1,5 @@
+google.com:443
+cloudflare.com:443
+github.com:443
+wikipedia.org:443
+example.com:443
