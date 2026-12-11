@@ -1,0 +1,13 @@
+# Disk for the SQLite database (/data). Without it, scan history and users
+# would vanish every time the pod restarts. kind's default StorageClass
+# provisions this from a folder on the node.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: quantumsentry-data
+  namespace: quantumsentry
+spec:
+  accessModes: ["ReadWriteOnce"]   # mounted by one node at a time
+  resources:
+    requests:
+      storage: 1Gi

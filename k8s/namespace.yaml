@@ -1,0 +1,6 @@
+# Everything for QuantumSentry lives in its own namespace, so it can be
+# listed, inspected or deleted as one unit: kubectl delete namespace quantumsentry
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: quantumsentry

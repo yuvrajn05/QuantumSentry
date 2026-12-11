@@ -1,0 +1,70 @@
+# Runs the QuantumSentry container and keeps it running.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quantumsentry
+  namespace: quantumsentry
+  labels:
+    app: quantumsentry
+spec:
+  # One replica: SQLite is a single file that only one process should write.
+  # Scaling out would need a server database (e.g. PostgreSQL) first.
+  replicas: 1
+  # Recreate = stop the old pod before starting the new one. The default
+  # RollingUpdate would start a second pod that needs the same volume.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: quantumsentry
+  template:
+    metadata:
+      labels:
+        app: quantumsentry
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001        # the "qs" user created in the Dockerfile
+        runAsGroup: 10001
+        fsGroup: 10001          # makes the mounted volume writable for that user
+      containers:
+        - name: quantumsentry
+          image: quantumsentry:dev
+          # Use the image loaded into kind; never try to pull it from a registry.
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: quantumsentry-config
+            - secretRef:
+                name: quantumsentry-secrets
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          securityContext:
+            readOnlyRootFilesystem: true   # only /data is writable
+            capabilities:
+              drop: ["ALL"]
+              add: ["NET_RAW"]             # packet capture in the scanner
+            # allowPrivilegeEscalation is left at its default on purpose:
+            # setting it to false also stops the scanner's file capability
+            # (setcap cap_net_raw) from taking effect, which breaks capture.
+          resources:
+            requests: { cpu: 100m, memory: 64Mi }
+            limits:   { cpu: "1",  memory: 256Mi }
+          # Readiness: send traffic only when /healthz answers (DB reachable).
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+          # Liveness: restart the container if /healthz stops answering.
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            failureThreshold: 3
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: quantumsentry-data

@@ -1,0 +1,15 @@
+# A stable name and IP inside the cluster for the pod(s) labelled
+# app=quantumsentry. Pods come and go; the Service stays.
+# ClusterIP = reachable only inside the cluster; use port-forward to reach it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: quantumsentry
+  namespace: quantumsentry
+spec:
+  selector:
+    app: quantumsentry
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

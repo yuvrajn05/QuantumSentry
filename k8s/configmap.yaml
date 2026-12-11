@@ -1,0 +1,11 @@
+# Non-secret settings, injected as environment variables by the Deployment.
+# Secrets (JWT key, passwords) go in the Secret created with kubectl, never here.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: quantumsentry-config
+  namespace: quantumsentry
+data:
+  # Refuse to start without QS_JWT_SECRET, so a missing Secret fails loudly.
+  QS_REQUIRE_JWT_SECRET: "true"
+  GIN_MODE: "release"
