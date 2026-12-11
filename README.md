@@ -167,6 +167,8 @@ kubectl -n quantumsentry port-forward service/quantumsentry 8080:80   # then ope
 | `deployment.yaml` | Runs one pod: non-root user, read-only root filesystem, all capabilities dropped except `NET_RAW`, CPU/memory limits, and readiness and liveness probes on `/healthz`. |
 | `service.yaml` | A stable in-cluster address for the pod. |
 
+CI runs [`scripts/k8s-test.sh`](scripts/k8s-test.sh) on every push. It deploys these manifests to a fresh kind cluster, logs in and runs a scan with packet capture through the Service. Then it deletes the pod and checks that the scan history survives on the volume. You can run the same script locally after `docker build -t quantumsentry:dev .`
+
 Design choices:
 - **One replica, `Recreate` updates:** SQLite is one file with one writer. Running more replicas would need a server database first.
 - **`allowPrivilegeEscalation` stays on:** setting it to `false` turns on Linux's `no_new_privs`, which stops the scanner's file capability from working. The scanner then prints `packet capture unavailable … Operation not permitted` and falls back to TLS-only scans. I checked this with `docker run --security-opt no-new-privileges`.
