@@ -109,7 +109,17 @@ A plain `GET /healthz` from the same client took 0.40–0.67 s, so roughly half 
 
 ### What the live scans found
 
-On 10 Dec 2026, 4 of the 5 public sites in the demo allowlist negotiated a **hybrid post-quantum key exchange** (`X25519MLKEM768`) over TLS 1.3. For example, the `google.com:443` scan returned TLS 1.3, `TLS_AES_128_GCM_SHA256`, `X25519MLKEM768`.
+A scan of the 5 public sites in the demo allowlist ([`targets-demo.txt`](targets-demo.txt)) on 11 Dec 2026 (an earlier scan on 10 Dec also found 4 of 5 hybrid). All 5 use TLS 1.3 with `TLS_AES_128_GCM_SHA256`; they differ in the key exchange:
+
+| Site | Key exchange (`selected_group`) | Verdict |
+|---|---|---|
+| google.com | `X25519MLKEM768` | Hybrid PQ — Partially Safe |
+| cloudflare.com | `X25519MLKEM768` | Hybrid PQ — Partially Safe |
+| wikipedia.org | `X25519MLKEM768` | Hybrid PQ — Partially Safe |
+| example.com | `X25519MLKEM768` | Hybrid PQ — Partially Safe |
+| github.com | `X25519` (classical only) | Quantum Vulnerable |
+
+Hybrid means X25519 and ML-KEM-768 combined, so an attacker has to break both. github.com uses classical X25519 alone, so recorded traffic could be decrypted later by a large quantum computer ("harvest now, decrypt later"). No site can get "Post-Quantum Safe" from this scanner (see [Known limitations](#known-limitations)).
 
 ### Testing
 
@@ -302,6 +312,7 @@ How the demo is set up:
 
 ## Known limitations
 
+- A live scan can't return "Post-Quantum Safe". That verdict needs a pure ML-KEM group (`MLKEM768` etc.), but the scanner uses Go's `crypto/tls`, which only offers hybrid groups such as `X25519MLKEM768`. Hybrid PQ is the best result a scan can return.
 - `supported_groups` is what the scanner itself offered in its ClientHello, captured on the wire. It isn't the server's list. The server's choice is `selected_group`.
 - Asset Discovery (domains, subnets, software) and the Home page's Nameserver Records panel show mock data from the hackathon prototype. The scan, inventory, CBOM, posture and rating pages use real scan results.
 - Without Docker, start the backend from `backend/` (or set `QS_FRONTEND_DIR` and `QS_DB_PATH`).
