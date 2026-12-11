@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════════════════════
-   QuantumSentry — PNB PQC Readiness Platform
+   QuantumSentry — PQC readiness platform
    script.js  ·  Frontend SPA Controller
    PSB Cybersecurity Hackathon 2026
    ═══════════════════════════════════════════════════════════════════════════
@@ -80,6 +80,61 @@ let CURRENT_USER = null;
 let CURRENT_PAGE = 'home';
 let CHARTS      = {};   // Chart.js instances keyed by canvas id
 
+// Tier colours: the only colours in the UI, one meaning each (see style.css)
+const TIER = { elite: '#4cc38a', standard: '#8e9cb4', legacy: '#e0a350', critical: '#e5484d', neutral: '#5c5c63' };
+const NEUTRAL_BAR = '#85858b';
+const tierKey    = t => t === 'Elite-PQC' ? 'elite' : t === 'Standard' ? 'standard' : t === 'Legacy' ? 'legacy' : 'critical';
+const verdictKey = v => v === 'safe' ? 'elite' : v === 'hybrid' ? 'standard' : 'legacy';
+const verdictBadge = v => v === 'safe' ? 'badge-safe' : v === 'hybrid' ? 'badge-hybrid' : 'badge-vuln';
+
+if (window.Chart) {
+  Chart.defaults.color = '#85858b';
+  Chart.defaults.borderColor = 'rgba(237,237,237,0.06)';
+  Chart.defaults.font.family = "'Geist Mono', ui-monospace, monospace";
+  Chart.defaults.font.size = 11;
+  Chart.defaults.maintainAspectRatio = false;
+  Chart.defaults.animation.duration = 500;
+  Chart.defaults.plugins.legend.display = false;
+  Object.assign(Chart.defaults.plugins.tooltip, {
+    backgroundColor: '#2a2a2d', borderColor: 'rgba(237,237,237,0.14)', borderWidth: 1,
+    titleColor: '#ededed', bodyColor: '#a1a1a6', padding: 8, cornerRadius: 6, displayColors: false,
+  });
+}
+
+// Bar chart options: gridlines only along the value axis, whole-number ticks
+function barOpts(horizontal) {
+  const axis = grid => ({ beginAtZero: true, grid: { display: grid }, border: { display: false }, ticks: { precision: 0 } });
+  return { indexAxis: horizontal ? 'y' : 'x', scales: { x: axis(horizontal), y: axis(!horizontal) } };
+}
+const barSet = (data, color) => ({ data, backgroundColor: color, borderRadius: 4, maxBarThickness: 32 });
+
+// The 0–1000 score ruler: four tier bands, the current band lit, a marker at the score
+const BANDS = [['critical', 0, 200], ['legacy', 200, 400], ['standard', 400, 800], ['elite', 800, 1000]];
+function renderScoreScale(el, score) {
+  if (!el) return;
+  const s = Math.max(0, Math.min(1000, Number(score) || 0));
+  const cur = BANDS.find(b => s < b[2]) || BANDS[3];
+  el.innerHTML = `<div class="scale">
+    <div class="scale-marker" style="left:${s / 10}%"><span>${s}</span></div>
+    <div class="scale-track">${BANDS.map(b =>
+      `<span class="scale-band ${b[0]}${b === cur ? ' current' : ''}" style="flex:${b[2] - b[1]}"></span>`).join('')}</div>
+    <div class="scale-ticks">${[0, 200, 400, 800, 1000].map(t => `<span style="left:${t / 10}%">${t}</span>`).join('')}</div>
+  </div>`;
+}
+
+// One stacked bar plus a legend list; rows = [{ key, label, n }]
+function renderShare(el, rows) {
+  if (!el) return;
+  const total = rows.reduce((sum, r) => sum + r.n, 0);
+  if (!total) { el.innerHTML = '<div class="empty-text">No scans yet</div>'; return; }
+  el.innerHTML = `<div class="share-bar">${rows.filter(r => r.n).map(r =>
+      `<span class="${r.key}" style="flex-grow:${r.n}"></span>`).join('')}</div>
+    <div class="share-list">${rows.map(r => `<div class="share-row">
+      <span class="share-name"><i class="dot ${r.key}"></i>${esc(r.label)}</span>
+      <span class="share-n">${r.n}</span><span class="share-pct">${Math.round(r.n / total * 100)}%</span>
+    </div>`).join('')}</div>`;
+}
+
 // ── API Helper ───────────────────────────────────────────────────
 async function api(method, path, body) {
   const opts = {
@@ -111,9 +166,16 @@ async function doLogin() {
     errEl.textContent = e.message || 'Login failed';
     errEl.classList.remove('hidden');
   } finally {
-    btn.disabled = false; btn.textContent = 'Sign In';
+    btn.disabled = false; btn.textContent = 'Sign in';
   }
 }
+// The read-only demo account is public (it is printed on the sign-in card)
+function fillDemoLogin() {
+  document.getElementById('loginUser').value = 'demo';
+  document.getElementById('loginPass').value = 'QuantumDemo2026';
+  doLogin();
+}
+
 document.getElementById('loginPass').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
 
 function doLogout() {
@@ -138,9 +200,9 @@ async function bootApp() {
   // Fill header & sidebar
   const uname = CURRENT_USER.username || 'user';
   const role  = CURRENT_USER.role    || 'viewer';
-  document.getElementById('sidebarUser').textContent  = `👤 ${uname}  [${role}]`;
-  document.getElementById('headerUser').textContent   = `Welcome User: ${uname}`;
-  document.getElementById('headerRole').textContent   = role.toUpperCase();
+  document.getElementById('sidebarUser').innerHTML = `Signed in as <span class="mono">${esc(uname)}</span>`;
+  document.getElementById('headerUser').textContent = uname;
+  document.getElementById('headerRole').textContent = role;
   // The audit log is only readable by admin and auditor (see GET /audit).
   document.getElementById('sidebarAudit').classList.toggle('hidden', !['admin', 'auditor'].includes(role));
 
@@ -213,32 +275,29 @@ async function loadHome() {
   document.getElementById('kpiVuln').textContent   = stats.vuln_count   || 0;
   document.getElementById('kpiTLS13').textContent  = stats.tls13_count  || 0;
 
-  // Cyber score quick pull
+  // Cyber score: figure, tier and the 0–1000 ruler
   try {
     const rating = await api('GET', '/cyber-rating');
-    document.getElementById('kpiScore').textContent = rating.enterprise_score || 0;
+    const score = rating.enterprise_score || 0;
+    document.getElementById('kpiScore').textContent = score;
+    document.getElementById('homeScoreTier').innerHTML = `<i class="dot ${tierKey(rating.tier)}"></i>${esc(rating.tier || '—')}`;
+    renderScoreScale(document.getElementById('homeScoreScale'), score);
   } catch { document.getElementById('kpiScore').textContent = '—'; }
 
-  // Mini posture doughnut
+  // Posture share
   let postureData = {};
   try { postureData = await api('GET', '/posture'); } catch {}
-  makeChart('homePostureChart', 'doughnut',
-    { labels: ['Elite-PQC', 'Standard', 'Legacy', 'Critical'],
-      datasets: [{ data: [postureData.elite||0, postureData.standard||0, postureData.legacy||0, postureData.critical||0],
-        backgroundColor: ['#16A34A','#3B82F6','#D97706','#DC2626'], borderWidth: 2 }] },
-    { plugins: { legend: { position: 'bottom', labels: { font: { size: 10 } } } }, cutout: '60%' });
+  renderShare(document.getElementById('homePosture'), [
+    { key: 'elite',    label: 'Elite-PQC', n: postureData.elite    || 0 },
+    { key: 'standard', label: 'Standard',  n: postureData.standard || 0 },
+    { key: 'legacy',   label: 'Legacy',    n: postureData.legacy   || 0 },
+    { key: 'critical', label: 'Critical',  n: postureData.critical || 0 },
+  ]);
 
-  // Mini TLS bar
+  // TLS versions, TLS 1.3 in the accent
   let cbomSum = {};
   try { cbomSum = await api('GET', '/cbom/summary'); } catch {}
-  const tlsV = cbomSum.tls_versions || {};
-  const tlsLabels = Object.keys(tlsV);
-  const tlsVals   = tlsLabels.map(k => tlsV[k]);
-  makeChart('homeTLSChart', 'bar',
-    { labels: tlsLabels.length ? tlsLabels : ['No data'],
-      datasets: [{ label: 'Scans', data: tlsVals.length ? tlsVals : [0],
-        backgroundColor: ['#7B0000','#9B1212','#D4920E','#F0B429'] }] },
-    { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { stepSize: 1 } } } });
+  renderBarList('homeTLS', cbomSum.tls_versions || {}, /1\.3/);
 
   // Fetch history once — reuse for expiry + IPv4/v6
   let histData = {};
@@ -261,43 +320,31 @@ async function loadHome() {
   const list = document.getElementById('homeRecentScans');
   list.innerHTML = '';
   if (!scans.length) {
-    list.innerHTML = '<div style="color:#888;font-size:13px;padding:12px;">No scans yet. Use Quick Scan above!</div>';
+    list.innerHTML = '<div class="empty-text">No scans yet. Run a quick scan above</div>';
     return;
   }
   scans.slice(0, 10).forEach(s => {
-    const verdictClass = s.verdict === 'safe' ? 'badge-safe' : s.verdict === 'hybrid' ? 'badge-hybrid' : 'badge-vuln';
     list.innerHTML += `<div class="recent-item">
       <span class="recent-target">${esc(s.target)}</span>
-      <span class="badge ${verdictClass}">${esc(s.verdict_label || s.verdict)}</span>
+      <span class="badge ${verdictBadge(s.verdict)}">${esc(s.verdict_label || s.verdict)}</span>
       <span class="recent-time">${relativeTime(s.timestamp)}</span>
     </div>`;
   });
 }
 
-// Build IPv4 / IPv6 doughnut from scan targets
+// IPv4 / IPv6 share of scan targets
 function loadIPChart(scans) {
   let v4 = 0, v6 = 0;
-  // A target is IPv6 if, after stripping port, the host contains ":" -> IPv6 format
+  // A target is IPv6 if, after stripping port, the host contains ":"
   scans.forEach(s => {
     const host = (s.target || '').replace(/:\d+$/, '');
     const bare = host.replace(/^\[|\]$/g, '');
     if (bare.includes(':')) v6++; else v4++;
   });
-  const totalIP = v4 + v6 || 1;
-  makeChart('homeIPChart', 'doughnut',
-    { labels: ['IPv4', 'IPv6'],
-      datasets: [{ data: [v4, v6],
-        backgroundColor: ['#3B82F6','#7C3AED'], borderWidth: 2 }] },
-    { plugins: { legend: { position: 'bottom', labels: { font: { size: 10 } } } }, cutout: '60%' });
-
-  const statEl = document.getElementById('homeIPStats');
-  if (statEl) {
-    const pct4 = Math.round(v4/totalIP*100);
-    const pct6 = Math.round(v6/totalIP*100);
-    statEl.innerHTML =
-      `<span style="color:#3B82F6">&#9646; IPv4: ${pct4}% (${v4})</span>` +
-      `<span style="color:#7C3AED">&#9646; IPv6: ${pct6}% (${v6})</span>`;
-  }
+  renderShare(document.getElementById('homeIPStats'), [
+    { key: 'light',   label: 'IPv4', n: v4 },
+    { key: 'neutral', label: 'IPv6', n: v6 },
+  ]);
 }
 
 // Build certificate expiry timeline from scan CBOM data via posture endpoint
@@ -305,7 +352,7 @@ async function loadCertExpiryList(scans) {
   const el = document.getElementById('homeCertExpiry');
   if (!el) return;
   if (!canReadHistory()) {
-    el.innerHTML = '<div style="color:#888;font-size:12px;">Certificate details are visible to admin and auditor accounts.</div>';
+    el.innerHTML = '<div class="empty-text">Certificate details are visible to admin and auditor accounts</div>';
     return;
   }
 
@@ -331,7 +378,7 @@ async function loadCertExpiryList(scans) {
   }
 
   if (!entries.length) {
-    el.innerHTML = '<div style="color:#888;font-size:12px;">No certificate expiry data yet. Run some scans!</div>';
+    el.innerHTML = '<div class="empty-text">No certificate data yet</div>';
     return;
   }
 
@@ -341,7 +388,7 @@ async function loadCertExpiryList(scans) {
   el.innerHTML = entries.slice(0, 8).map(e => {
     const cls   = e.days <= 30 ? 'urgent' : e.days <= 90 ? 'warn' : 'ok';
     const label = e.days < 0  ? `Expired ${Math.abs(e.days)}d ago` :
-                  e.days === 0 ? 'Expires today' : `${e.days}d left`;
+                  e.days === 0 ? 'Expires today' : `${e.days} days`;
     const pct   = Math.max(0, Math.min(100, Math.round(e.days / MAX_DAYS * 100)));
     return `<div class="expiry-item">
       <div class="expiry-label">
@@ -367,8 +414,7 @@ function loadNameserverRecords() {
     { domain:'mail.pnb.bank.in',     ns:'103.25.151.22',    type:'MX' },
   ];
   ns.innerHTML = records.map(r =>
-    `<tr><td>${r.domain}</td><td style="font-family:monospace;font-size:11px;">${r.ns}</td>
-     <td><span class="badge" style="background:#EDE9FE;color:#6D28D9;">${r.type}</span></td></tr>`
+    `<tr><td class="mono">${r.domain}</td><td class="mono">${r.ns}</td><td class="mono muted">${r.type}</td></tr>`
   ).join('');
 }
 
@@ -376,20 +422,20 @@ function loadNameserverRecords() {
 async function homeRunScan() {
   const target = document.getElementById('homeTarget').value.trim();
   const status = document.getElementById('homeScanStatus');
+  const btn    = document.getElementById('homeScanBtn');
   if (!target) return;
-  status.className = 'scan-status'; status.style.background = '#FEF9C3'; status.style.color = '#854D0E';
-  status.textContent = `⏳ Scanning ${target}…`;
-  status.classList.remove('hidden');
+  btn.disabled = true;
+  setStatus(status, 'loading', `Scanning ${target}`);
   try {
     const data = await api('GET', `/scan?target=${encodeURIComponent(target)}`);
     const v = data.pqc_verdict || {};
-    const badge = v.verdict === 'safe' ? '✅ Post-Quantum Safe' : v.verdict === 'hybrid' ? '🔰 Hybrid PQ' : '⚠️ Quantum Vulnerable';
-    status.style.background = '#D1FAE5'; status.style.color = '#065F46';
-    status.textContent = `${badge} — ${target}  (TLS ${data.tls_version || '?'} · KEM: ${data.selected_group || 'none'})`;
+    const label = v.verdict === 'safe' ? 'Post-quantum safe' : v.verdict === 'hybrid' ? 'Hybrid PQ' : 'Quantum vulnerable';
+    setStatus(status, 'ok', `${label} · TLS ${data.tls_version || '?'} · ${data.selected_group || 'no key-exchange group'}`);
     loadHome();
   } catch (e) {
-    status.style.background = '#FEE2E2'; status.style.color = '#991B1B';
-    status.textContent = `❌ ${e.message}`;
+    setStatus(status, 'error', e.message);
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -434,18 +480,18 @@ async function invScanAll() {
   try { histData = await fetchScans(); } catch {}
   const targets = [...new Set((histData.scans || []).map(s => s.target))];
   if (!targets.length) {
-    setStatus(status, 'error', '❌ No assets found. Scan at least one target first.');
+    setStatus(status, 'error', 'No assets yet. Scan at least one target first');
     return;
   }
   btn.disabled = true;
-  setStatus(status, 'loading', `⏳ Re-scanning ${targets.length} assets…`);
+  setStatus(status, 'loading', `Re-scanning ${targets.length} assets`);
   try {
     const res = await api('POST', '/scan/bulk', { targets });
     const ok  = (res.results || []).filter(r => r.status === 'ok').length;
-    setStatus(status, 'ok', `✅ Re-scan complete: ${ok}/${targets.length} updated`);
+    setStatus(status, 'ok', `Re-scan complete: ${ok} of ${targets.length} updated`);
     await loadInventory();
   } catch (e) {
-    setStatus(status, 'error', `❌ ${e.message}`);
+    setStatus(status, 'error', e.message);
   } finally {
     btn.disabled = false;
   }
@@ -458,7 +504,6 @@ function renderInventoryTable(scans) {
     return;
   }
   tbody.innerHTML = scans.map(s => {
-    const vc = s.verdict === 'safe' ? 'badge-safe' : s.verdict === 'hybrid' ? 'badge-hybrid' : 'badge-vuln';
     const risk = s.verdict === 'vuln' ? '<span class="risk-high">High</span>'
                 : s.verdict === 'hybrid' ? '<span class="risk-medium">Medium</span>'
                 : '<span class="risk-low">Low</span>';
@@ -466,14 +511,14 @@ function renderInventoryTable(scans) {
     const kem  = s.selected_group || '—';
     return `<tr>
       <td><strong>${esc(s.target)}</strong></td>
-      <td>${relativeTime(s.timestamp)}</td>
-      <td>${esc(tls)}</td>
-      <td style="max-width:180px;word-break:break-all;font-size:11px;">${esc(kem)}</td>
-      <td><span class="badge ${vc}">${esc(s.verdict_label || s.verdict)}</span></td>
+      <td class="mono">${relativeTime(s.timestamp)}</td>
+      <td class="mono">${esc(tls)}</td>
+      <td class="mono">${esc(kem)}</td>
+      <td><span class="badge ${verdictBadge(s.verdict)}">${esc(s.verdict_label || s.verdict)}</span></td>
       <td>${risk}</td>
       <td>${s.id
-        ? `<button class="tbl-btn" onclick="openCBOMModal('${esc(s.id)}','${esc(s.target)}')">📊 CBOM</button>`
-        : '<span title="Full CBOM: admin or auditor only" style="color:#888">—</span>'}</td>
+        ? `<button class="tbl-btn" onclick="openCBOMModal('${esc(s.id)}','${esc(s.target)}')">CBOM</button>`
+        : '<span class="muted" title="Full CBOM: admin or auditor only">—</span>'}</td>
     </tr>`;
   }).join('');
 }
@@ -489,13 +534,13 @@ async function invRunScan() {
   const target = document.getElementById('invTarget').value.trim();
   const status = document.getElementById('invScanStatus');
   if (!target) return;
-  setStatus(status, 'loading', `⏳ Scanning ${target}…`);
+  setStatus(status, 'loading', `Scanning ${target}`);
   try {
     await api('GET', `/scan?target=${encodeURIComponent(target)}`);
-    setStatus(status, 'ok', `✅ Scan complete for ${target}`);
+    setStatus(status, 'ok', `Scan complete for ${target}`);
     await loadInventory();
   } catch (e) {
-    setStatus(status, 'error', `❌ ${e.message}`);
+    setStatus(status, 'error', e.message);
   }
 }
 
@@ -505,14 +550,14 @@ async function invBulkUpload(event) {
   const status = document.getElementById('invScanStatus');
   const text = await file.text();
   const targets = text.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'));
-  setStatus(status, 'loading', `⏳ Bulk scanning ${targets.length} targets…`);
+  setStatus(status, 'loading', `Scanning ${targets.length} targets`);
   try {
     const res = await api('POST', '/scan/bulk', { targets });
     const ok  = (res.results || []).filter(r => r.status === 'ok').length;
-    setStatus(status, 'ok', `✅ Bulk complete: ${ok}/${targets.length} succeeded`);
+    setStatus(status, 'ok', `Bulk scan complete: ${ok} of ${targets.length} succeeded`);
     await loadInventory();
   } catch (e) {
-    setStatus(status, 'error', `❌ ${e.message}`);
+    setStatus(status, 'error', e.message);
   }
 }
 
@@ -521,8 +566,8 @@ async function openCBOMModal(id, target) {
   const modal = document.getElementById('cbomModal');
   const body  = document.getElementById('cbomModalBody');
   const title = document.getElementById('cbomModalTitle');
-  title.textContent = `CBOM — ${target}`;
-  body.innerHTML = '<p style="color:#888;padding:20px;">Loading…</p>';
+  title.textContent = `CBOM · ${target}`;
+  body.innerHTML = '<p class="empty-text">Loading</p>';
   modal.classList.remove('hidden');
   _cbomCache = null; // clear previous
   try {
@@ -530,7 +575,7 @@ async function openCBOMModal(id, target) {
     _cbomCache = cbomRaw; // store for export button
     body.innerHTML = renderCBOMDetail(cbomRaw, target);
   } catch (e) {
-    body.innerHTML = `<p style="color:#991B1B">Error: ${e.message}</p>`;
+    body.innerHTML = `<p class="empty-text">Error: ${esc(e.message)}</p>`;
   }
 }
 
@@ -546,91 +591,68 @@ function renderCBOMDetail(cbom, target) {
   // ScanRun has no .metadata object — fields are directly on root
   const pqc       = cbom.pqc_verdict   || {};
 
-  // Helper: key-value row
+  const none = '<span class="muted">—</span>';
+  // Key-value row
   const kv = (k, v) => {
-    const val = (v !== undefined && v !== null && v !== '') ? esc(String(v)) : '<span style="opacity:.4">—</span>';
+    const val = (v !== undefined && v !== null && v !== '') ? esc(String(v)) : none;
     return `<span class="cbom-key">${esc(k)}</span><span class="cbom-val">${val}</span>`;
   };
+  const chips = arr => (arr && arr.length)
+    ? `<span class="chips">${arr.map(v => `<span class="chip">${esc(v)}</span>`).join('')}</span>` : none;
+  const yesNo = (ok, yes, no) => ok ? `<span class="yes">Yes</span>, ${yes}` : `<span class="no">No</span>, ${no}`;
+  const block = (title, rows) =>
+    `<div class="cbom-block"><div class="cbom-block-title">${title}</div><div class="cbom-kv">${rows}</div></div>`;
+  const empty = what => `<div class="empty-text">No ${what} records in this CBOM</div>`;
 
-  // Helper: array as purple chips
-  const chips = (arr) => (arr && arr.length)
-    ? arr.map(v => `<span style="background:#EDE9FE;color:#6D28D9;border-radius:4px;padding:1px 7px;font-size:11px;margin:2px;display:inline-block;">${esc(v)}</span>`).join('')
-    : '<span style="opacity:.4">—</span>';
-
-  // Verdict colour
-  const vColor = pqc.verdict === 'safe' ? '#16A34A' : pqc.verdict === 'hybrid' ? '#D97706' : '#DC2626';
-  const vIcon  = pqc.verdict === 'safe' ? '🟢' : pqc.verdict === 'hybrid' ? '🟡' : '🔴';
-
-  // Days-remaining badge
+  // Days left on the certificate
   let daysLeft = '';
   if (cert.valid_to) {
     const d   = Math.round((new Date(cert.valid_to) - Date.now()) / 86400000);
-    const col = d <= 30 ? '#DC2626' : d <= 90 ? '#D97706' : '#16A34A';
-    daysLeft  = `<span style="color:${col};font-weight:700;margin-left:6px;">(${d > 0 ? d + 'd remaining' : 'EXPIRED'})</span>`;
+    const cls = d <= 30 ? 'urgent' : d <= 90 ? 'warn' : '';
+    daysLeft  = ` <span class="expiry-days ${cls}">(${d > 0 ? d + ' days left' : 'expired'})</span>`;
   }
 
-  // Protocols section — all negotiated protocols
-  const protoHTML = allProtos.length ? allProtos.map((p, i) => `
-    <div style="background:#F8F5EE;border-radius:6px;padding:8px 12px;margin-top:8px;">
-      <div style="font-weight:700;font-size:12px;color:#7B0000;margin-bottom:5px;">Protocol ${i+1} — ${esc(p.name||'TLS')} ${esc(p.version||'')}</div>
-      <div class="cbom-kv" style="font-size:12px;">
-        ${kv('Cipher Suite', p.cipher_suite)} ${kv('Selected Group', p.selected_group || p.kem_group)} ${kv('OID', p.oid)}
-      </div>
-      <div style="margin-top:5px;font-size:12px;display:flex;align-items:flex-start;gap:6px;flex-wrap:wrap;">
-        <span class="cbom-key">Supported Groups</span>${chips(p.supported_groups)}
-      </div>
-    </div>`).join('') : '<div style="opacity:.5;font-size:13px;padding:6px 0;">No protocol records in CBOM.</div>';
+  const protoHTML = allProtos.length ? allProtos.map((p, i) => block(
+    `Protocol ${i + 1} · ${esc(p.version || p.name || 'TLS')}`,
+    kv('Cipher suite', p.cipher_suite) + kv('Selected group', p.selected_group || p.kem_group) + kv('OID', p.oid) +
+    `<span class="cbom-key">Supported groups</span><span class="cbom-val">${chips(p.supported_groups)}</span>`)).join('')
+    : empty('protocol');
 
-  // Algorithms section
-  const algoHTML = algos.length ? algos.map((a, i) => `
-    <div style="background:#F8F5EE;border-radius:6px;padding:8px 12px;margin-top:8px;">
-      <div style="font-weight:700;font-size:12px;color:#7B0000;margin-bottom:5px;">Algorithm ${i+1} — ${esc(a.name||'—')}</div>
-      <div class="cbom-kv" style="font-size:12px;">
-        ${kv('Primitive', a.primitive)} ${kv('Mode', a.mode)} ${kv('OID', a.oid)}
-      </div>
-    </div>`).join('') : '<div style="opacity:.5;font-size:13px;padding:6px 0;">No algorithm records in CBOM.</div>';
+  const algoHTML = algos.length ? algos.map((a, i) => block(
+    `Algorithm ${i + 1} · ${esc(a.name || '—')}`,
+    kv('Primitive', a.primitive) + kv('Mode', a.mode) + kv('OID', a.oid))).join('')
+    : empty('algorithm');
 
-  // Keys section
-  const keyHTML = keys.length ? keys.map((k, i) => `
-    <div style="background:#F8F5EE;border-radius:6px;padding:8px 12px;margin-top:8px;">
-      <div style="font-weight:700;font-size:12px;color:#7B0000;margin-bottom:5px;">Key ${i+1} — ${esc(k.name||k.id||'—')}</div>
-      <div class="cbom-kv" style="font-size:12px;">
-        ${kv('Algorithm', k.algorithm)} ${kv('Size', k.size ? k.size + ' bits' : '')} ${kv('State', k.state)}
-        ${kv('Key ID', k.id)} ${kv('Created', k.creation_date)} ${kv('Activated', k.activation_date)}
-      </div>
-    </div>`).join('') : '<div style="opacity:.5;font-size:13px;padding:6px 0;">No key records in CBOM.</div>';
+  const keyHTML = keys.length ? keys.map((k, i) => block(
+    `Key ${i + 1} · ${esc(k.name || k.id || '—')}`,
+    kv('Algorithm', k.algorithm) + kv('Size', k.size ? k.size + ' bits' : '') + kv('State', k.state) +
+    kv('Key ID', k.id) + kv('Created', k.creation_date) + kv('Activated', k.activation_date))).join('')
+    : empty('key');
 
   return `
-  <!-- Section 1: Scan Metadata -->
   <div class="cbom-section">
-    <h4>📋 Scan Metadata</h4>
+    <div class="cbom-verdict"><i class="dot ${verdictKey(pqc.verdict)}"></i>${esc(pqc.label || pqc.verdict || '—')}</div>
+    <div class="cbom-kv">
+      <span class="cbom-key">PQ forward secrecy</span>
+      <span class="cbom-val prose">${yesNo(pqc.pq_secrecy, 'protected against harvest-now-decrypt-later', 'open to harvest-now-decrypt-later')}</span>
+      <span class="cbom-key">PQ authentication</span>
+      <span class="cbom-val prose">${yesNo(pqc.pq_auth, 'post-quantum signature', 'classical ECDSA or RSA signature, forgeable by a quantum computer')}</span>
+    </div>
+  </div>
+
+  <div class="cbom-section">
+    <h4>Scan metadata</h4>
     <div class="cbom-kv">
       ${kv('Scan ID',    cbom.scan_id)}
       ${kv('Target',     cbom.target || target)}
-      ${kv('Timestamp', cbom.timestamp)}
-      ${kv('Compliance', 'CERT-In SRS Annexure A (PSB Hackathon 2026 SRS)')}
+      ${kv('Timestamp',  cbom.timestamp)}
+      ${kv('Compliance', 'CERT-In SRS Annexure A')}
+      ${kv('Raw verdict', pqc.verdict)}
     </div>
   </div>
 
-  <!-- Section 2: PQC Verdict -->
   <div class="cbom-section">
-    <h4>🔐 PQC Verdict</h4>
-    <div style="display:flex;align-items:center;gap:12px;margin-bottom:10px;padding:10px;background:#F8F5EE;border-radius:8px;">
-      <span style="font-size:28px;">${vIcon}</span>
-      <span style="font-size:17px;font-weight:800;color:${vColor};">${esc(pqc.label || pqc.verdict || '—')}</span>
-    </div>
-    <div class="cbom-kv">
-      ${kv('Raw Verdict', pqc.verdict)}
-      <span class="cbom-key">PQ Forward Secrecy</span>
-      <span class="cbom-val">${pqc.pq_secrecy ? '✅ Yes — Protected against HNDL attacks' : '❌ No — Vulnerable to Harvest Now Decrypt Later'}</span>
-      <span class="cbom-key">PQ Authentication</span>
-      <span class="cbom-val">${pqc.pq_auth ? '✅ Yes — Post-Quantum Auth' : '❌ No — Classical signature (ECDSA/RSA) — quantum-forgeable'}</span>
-    </div>
-  </div>
-
-  <!-- Section 3: Network Endpoint -->
-  <div class="cbom-section">
-    <h4>🌐 Network Endpoint</h4>
+    <h4>Network endpoint</h4>
     <div class="cbom-kv">
       ${kv('Host',           asset.host)}
       ${kv('Source IP',      net.source_ip)}
@@ -640,56 +662,35 @@ function renderCBOMDetail(cbom, target) {
     </div>
   </div>
 
-  <!-- Section 4: TLS Protocols -->
-  <div class="cbom-section">
-    <h4>🔗 TLS Protocol Details</h4>
-    ${protoHTML}
-  </div>
+  <div class="cbom-section"><h4>TLS protocol</h4>${protoHTML}</div>
+  <div class="cbom-section"><h4>Cryptographic algorithms</h4>${algoHTML}</div>
 
-  <!-- Section 5: Algorithms -->
   <div class="cbom-section">
-    <h4>⚙️ Cryptographic Algorithms</h4>
-    ${algoHTML}
-  </div>
-
-  <!-- Section 6: Certificate -->
-  <div class="cbom-section">
-    <h4>🔒 X.509 Certificate</h4>
+    <h4>X.509 certificate</h4>
     <div class="cbom-kv">
-      ${kv('Subject (CN)',          cert.subject)}
+      ${kv('Subject (CN)',         cert.subject)}
       ${kv('Issuer',               cert.issuer)}
-      ${kv('Serial Number',        cert.serial_number)}
-      ${kv('Valid From',           cert.valid_from)}
-      <span class="cbom-key">Valid To (Expiry)</span><span class="cbom-val">${esc(cert.valid_to||'—')}${daysLeft}</span>
-      ${kv('Signature Algorithm',  cert.signature_algorithm)}
-      ${kv('Sig Algorithm OID',    cert.signature_algorithm_ref)}
-      ${kv('Public Key Algorithm', cert.public_key_algorithm)}
-      ${kv('Public Key Size',      cert.public_key_size ? cert.public_key_size + ' bits' : '')}
-      ${kv('Is CA Certificate',    cert.is_ca ? 'Yes' : 'No')}
-      ${kv('DNS Names',            (cert.dns_names||[]).slice(0,5).join(', '))}
-      ${kv('Key Usage',            (cert.key_usage||[]).join(', '))}
-      ${kv('Extended Key Usage',   (cert.ext_key_usage||[]).join(', '))}
-      ${kv('Certificate Format',   cert.certificate_format)}
-      ${kv('File Extension',       cert.certificate_extension)}
+      ${kv('Serial number',        cert.serial_number)}
+      ${kv('Valid from',           cert.valid_from)}
+      <span class="cbom-key">Valid to</span><span class="cbom-val">${esc(cert.valid_to || '—')}${daysLeft}</span>
+      ${kv('Signature algorithm',  cert.signature_algorithm)}
+      ${kv('Signature OID',        cert.signature_algorithm_ref)}
+      ${kv('Public key algorithm', cert.public_key_algorithm)}
+      ${kv('Public key size',      cert.public_key_size ? cert.public_key_size + ' bits' : '')}
+      ${kv('CA certificate',       cert.is_ca ? 'Yes' : 'No')}
+      ${kv('DNS names',            (cert.dns_names || []).slice(0, 5).join(', '))}
+      ${kv('Key usage',            (cert.key_usage || []).join(', '))}
+      ${kv('Extended key usage',   (cert.ext_key_usage || []).join(', '))}
+      ${kv('Format',               cert.certificate_format)}
+      ${kv('File extension',       cert.certificate_extension)}
     </div>
   </div>
 
-  <!-- Section 7: Keys -->
-  <div class="cbom-section">
-    <h4>🗝️ Cryptographic Keys</h4>
-    ${keyHTML}
-  </div>
+  <div class="cbom-section"><h4>Cryptographic keys</h4>${keyHTML}</div>
 
-  <!-- Action Buttons -->
-  <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:18px;flex-wrap:wrap;">
-    <button onclick="exportCBOMJSON()"
-      style="background:#F1F5F9;border:1px solid #CBD5E1;color:#1E293B;padding:9px 18px;border-radius:6px;cursor:pointer;font-size:13px;font-weight:600;">
-      📥 Export JSON
-    </button>
-    <button onclick="downloadCBOMPDF()"
-      style="background:#7B0000;border:none;color:#fff;padding:9px 18px;border-radius:6px;cursor:pointer;font-size:13px;font-weight:600;">
-      📄 Download PDF
-    </button>
+  <div class="modal-actions">
+    <button class="btn btn-secondary btn-sm" onclick="exportCBOMJSON()"><svg class="icon"><use href="#i-download"/></svg>Export JSON</button>
+    <button class="btn btn-primary btn-sm" onclick="downloadCBOMPDF()"><svg class="icon"><use href="#i-file"/></svg>Download PDF</button>
   </div>`;
 }
 
@@ -725,7 +726,7 @@ function downloadCBOMPDF() {
   const pqc   = cbom.pqc_verdict      || {};
 
   // Header band
-  doc.setFillColor(123, 0, 0);
+  doc.setFillColor(25, 25, 27);
   doc.rect(0, 0, W, 38, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFontSize(20); doc.setFont('helvetica', 'bold');
@@ -741,7 +742,7 @@ function downloadCBOMPDF() {
   // Section header helper
   const section = (title) => {
     if (y > 260) { doc.addPage(); y = 18; }
-    doc.setFillColor(212, 146, 14);
+    doc.setFillColor(76, 195, 138);
     doc.rect(14, y - 2, W - 28, 0.5, 'F');
     doc.setFont('helvetica', 'bold'); doc.setFontSize(11.5);
     doc.setTextColor(60, 20, 0);
@@ -884,7 +885,7 @@ function downloadCBOMPDF() {
   const pages = doc.getNumberOfPages();
   for (let p = 1; p <= pages; p++) {
     doc.setPage(p);
-    doc.setFillColor(123, 0, 0);
+    doc.setFillColor(25, 25, 27);
     doc.rect(0, 282, W, 15, 'F');
     doc.setTextColor(255,255,255); doc.setFontSize(8); doc.setFont('helvetica','normal');
     doc.text(`QuantumSentry · CERT-In Annexure A CBOM · CONFIDENTIAL · Page ${p} of ${pages}`, W/2, 290, { align: 'center' });
@@ -933,17 +934,17 @@ async function openAuditModal() {
   document.getElementById('auditModal').classList.remove('hidden');
   document.getElementById('auditCount').textContent = '';
   csvBtn.disabled = true;
-  body.innerHTML = '<p style="color:#888;padding:20px;">Loading…</p>';
+  body.innerHTML = '<p class="empty-text">Loading</p>';
   try {
     const data = await api('GET', '/audit');
     _auditEntries = data.entries || [];
   } catch (e) {
-    body.innerHTML = `<p style="color:#991B1B">Error: ${esc(e.message)}</p>`;
+    body.innerHTML = `<p class="empty-text">Error: ${esc(e.message)}</p>`;
     return;
   }
-  document.getElementById('auditCount').textContent = `(latest ${_auditEntries.length})`;
+  document.getElementById('auditCount').textContent = `latest ${_auditEntries.length}`;
   if (!_auditEntries.length) {
-    body.innerHTML = '<p style="color:#888;padding:20px;">No audit entries yet.</p>';
+    body.innerHTML = '<p class="empty-text">No audit entries yet</p>';
     return;
   }
   csvBtn.disabled = false;
@@ -951,10 +952,10 @@ async function openAuditModal() {
   // they must never be inserted as HTML.
   const rows = _auditEntries.map(e => `
     <tr>
-      <td style="white-space:nowrap">${esc(new Date(e.timestamp).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'medium' }))}</td>
+      <td class="mono nowrap">${esc(new Date(e.timestamp).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'medium' }))}</td>
       <td>${esc(e.action)}</td>
       <td class="audit-target" title="${esc(e.target)}">${esc(e.target) || '—'}</td>
-      <td><span class="badge ${e.status === 'OK' ? 'badge-safe' : 'badge-vuln'}">${esc(e.status)}</span></td>
+      <td><span class="badge ${e.status === 'OK' ? 'badge-safe' : 'badge-critical'}">${esc(e.status)}</span></td>
       <td>${esc(e.detail)}</td>
     </tr>`).join('');
   body.innerHTML = `
@@ -1032,7 +1033,7 @@ function loadDiscovery() {
   document.getElementById('disc-domains-body').innerHTML = MOCK_DOMAINS.map(d =>
     `<tr><td>${d.date}</td><td>${d.domain}</td><td>${d.reg}</td><td>${d.registrar}</td><td>${d.company}</td></tr>`).join('');
   document.getElementById('disc-ssl-body').innerHTML = MOCK_SSL.map(s =>
-    `<tr><td>${s.date}</td><td style="font-size:11px;font-family:monospace;">${s.sha}</td><td>${s.from}</td><td>${s.cn}</td><td>${s.company}</td><td>${s.ca}</td></tr>`).join('');
+    `<tr><td>${s.date}</td><td class="mono">${s.sha}</td><td>${s.from}</td><td>${s.cn}</td><td>${s.company}</td><td>${s.ca}</td></tr>`).join('');
   document.getElementById('disc-ip-body').innerHTML = MOCK_IPS.map(i =>
     `<tr><td>${i.date}</td><td>${i.ip}</td><td>${i.ports}</td><td>${i.subnet}</td><td>${i.asn}</td><td>${i.loc}</td><td>${i.company}</td></tr>`).join('');
   document.getElementById('disc-software-body').innerHTML = MOCK_SOFTWARE.map(s =>
@@ -1075,14 +1076,6 @@ async function initNetworkMap() {
 
   svg.call(d3.zoom().scaleExtent([0.3, 3]).on('zoom', e => g.attr('transform', e.transform)));
 
-  // Glow filter
-  const defs = svg.append('defs');
-  const filt = defs.append('filter').attr('id', 'nGlow');
-  filt.append('feGaussianBlur').attr('stdDeviation', '3').attr('result', 'blur');
-  const fm = filt.append('feMerge');
-  fm.append('feMergeNode').attr('in', 'blur');
-  fm.append('feMergeNode').attr('in', 'SourceGraphic');
-
   // Fetch scan history for real PQC colors
   let scans = [];
   try { const h = await fetchScans(); scans = h.scans || []; } catch {}
@@ -1091,16 +1084,16 @@ async function initNetworkMap() {
   const addNode = n => { if (!idSet.has(n.id)) { idSet.add(n.id); nodes.push(n); } };
 
   // Hub node
-  addNode({ id:'hub', label:'PNB Hub', type:'hub', r:24, color:'#7B0000', info:'Punjab National Bank' });
+  addNode({ id:'hub', label:'Organisation', type:'hub', r:14, color:'#ededed', info:'Sample organisation hub' });
 
   // Subnet aggregator
-  addNode({ id:'sn1', label:'103.107.224/22', type:'subnet', r:15, color:'#475569', info:'PNB Main Subnet' });
+  addNode({ id:'sn1', label:'103.107.224/22', type:'subnet', r:10, color:TIER.neutral, info:'Main subnet' });
   links.push({ source:'hub', target:'sn1' });
 
   // Domain nodes
   MOCK_DOMAINS.slice(0, 6).forEach(d => {
     const id = 'dom_' + d.domain;
-    addNode({ id, label: d.domain.replace('www.',''), type:'domain', r:13, color:'#3B82F6', info: 'Registrar: '+d.registrar });
+    addNode({ id, label: d.domain.replace('www.',''), type:'domain', r:8, color:TIER.neutral, info: 'Registrar: '+d.registrar });
     links.push({ source:'hub', target: id });
   });
 
@@ -1108,10 +1101,8 @@ async function initNetworkMap() {
   MOCK_IPS.forEach(ip => {
     const id = 'ip_' + ip.ip;
     const match = scans.find(s => (s.target||'').includes(ip.ip));
-    const color = match
-      ? (match.verdict==='safe' ? '#16A34A' : match.verdict==='hybrid' ? '#D97706' : '#DC2626')
-      : '#64748B';
-    addNode({ id, label: ip.ip, type:'ip', r:11, color, info:`Ports: ${ip.ports} | Loc: ${ip.loc}` });
+    const color = match ? TIER[verdictKey(match.verdict)] : TIER.neutral;
+    addNode({ id, label: ip.ip, type:'ip', r:7, color, info:`Ports: ${ip.ports} | Loc: ${ip.loc}` });
     links.push({ source:'sn1', target: id });
   });
 
@@ -1120,8 +1111,7 @@ async function initNetworkMap() {
     const id = 'ext_' + t;
     if (idSet.has(id)) return;
     const s = scans.find(x => x.target === t);
-    const c = s?.verdict==='safe' ? '#16A34A' : s?.verdict==='hybrid' ? '#D97706' : '#DC2626';
-    addNode({ id, label: t.replace(':443',''), type:'scanned', r:12, color:c, info:`PQC: ${s?.verdict_label||s?.verdict||'?'}` });
+    addNode({ id, label: t.replace(':443',''), type:'scanned', r:9, color:TIER[verdictKey(s?.verdict)], info:`PQC: ${s?.verdict_label||s?.verdict||'?'}` });
     links.push({ source:'hub', target: id });
   });
 
@@ -1141,7 +1131,7 @@ async function initNetworkMap() {
       .on('end',  (e,d)=>{ if(!e.active) sim.alphaTarget(0); d.fx=null; d.fy=null; }))
     .on('mouseover', (e,d) => {
       tip.classList.remove('hidden');
-      tip.innerHTML = `<strong>${d.label}</strong><br><span style="opacity:0.7">${d.info||d.type}</span>`;
+      tip.innerHTML = `<strong>${esc(d.label)}</strong>${esc(d.info||d.type)}`;
     })
     .on('mousemove', e => {
       const r = svgEl.getBoundingClientRect();
@@ -1153,20 +1143,15 @@ async function initNetworkMap() {
   node.append('circle')
     .attr('r', d => d.r)
     .attr('fill', d => d.color)
-    .attr('stroke', d => d.type==='hub' ? '#F0B429' : 'rgba(255,255,255,0.2)')
-    .attr('stroke-width', d => d.type==='hub' ? 3 : 1.5)
-    .style('filter', d => d.type==='hub' ? 'url(#nGlow)' : 'none');
+    .attr('stroke', '#0f0f10')
+    .attr('stroke-width', 2);
 
   node.append('text').attr('class','node-label')
     .attr('dy', d => d.r + 11).attr('text-anchor','middle')
     .text(d => d.label.length > 20 ? d.label.slice(0,18)+'…' : d.label);
 
-  node.filter(d => d.type==='hub').append('text')
-    .attr('text-anchor','middle').attr('dominant-baseline','central')
-    .attr('font-size','13px').attr('fill','#fff').text('🏦');
-
   const sim = d3.forceSimulation(nodes)
-    .force('link',      d3.forceLink(links).id(d=>d.id).distance(d => d.source.type==='hub'?150:90).strength(0.6))
+    .force('link',      d3.forceLink(links).id(d=>d.id).distance(d => d.source.type==='hub'?130:80).strength(0.6))
     .force('charge',    d3.forceManyBody().strength(-300))
     .force('center',    d3.forceCenter(W/2, H/2))
     .force('collision', d3.forceCollide(d => d.r + 20))
@@ -1218,17 +1203,13 @@ async function initGeoMap() {
 
   const bubbles = locations.map(l => {
     const r  = scaleR(l.count);
-    const rP = (r + 0.7).toFixed(2);
     const tip = `${l.city}: ${l.count} assets${l.live ? ` (incl. ${l.live} live-scanned)` : ''}`;
     return `
-    <g class="geo-bubble" onclick="alert('${tip}')">
-      <circle cx="${l.x}" cy="${l.y}" r="${r}" fill="${l.color}" fill-opacity="0.85"/>
-      <circle cx="${l.x}" cy="${l.y}" r="${r}" fill="none" stroke="${l.color}" stroke-width="0.4" opacity="0.5">
-        <animate attributeName="r"       values="${r};${rP};${r}" dur="3s" repeatCount="indefinite"/>
-        <animate attributeName="opacity" values="0.5;0;0.5"       dur="3s" repeatCount="indefinite"/>
-      </circle>
-      <text x="${l.x}" y="${l.y}" text-anchor="middle" dominant-baseline="central" font-size="1.05" fill="#fff" font-weight="700">${l.count}</text>
-      <text x="${l.x}" y="${l.y + r + 1.5}" text-anchor="middle" font-size="0.9" fill="rgba(255,255,255,0.75)">${l.city}</text>
+    <g class="geo-bubble">
+      <title>${tip}</title>
+      <circle cx="${l.x}" cy="${l.y}" r="${r}" fill="#ededed" fill-opacity="0.1" stroke="#ededed" stroke-opacity="0.45" stroke-width="0.15"/>
+      <text x="${l.x}" y="${l.y}" text-anchor="middle" dominant-baseline="central" font-size="1.05" fill="#ededed" font-family="Geist Mono, monospace">${l.count}</text>
+      <text x="${l.x}" y="${l.y + r + 1.5}" text-anchor="middle" font-size="0.9" fill="#85858b" font-family="Geist, sans-serif">${l.city}</text>
     </g>`;
   }).join('');
 
@@ -1241,46 +1222,38 @@ async function initGeoMap() {
   // Grid lines in raw viewBox coords (no %)
   const eqY     = toY(0).toFixed(2);
   const pmX     = toX(0).toFixed(2);
-  const tropicY = toY(23.5).toFixed(2);
 
   wrap.innerHTML = `
     <svg class="geo-svg" viewBox="0 0 100 75" preserveAspectRatio="xMidYMid meet">
-      <defs>
-        <linearGradient id="oceanG" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%"   stop-color="#0d2d52"/>
-          <stop offset="100%" stop-color="#071022"/>
-        </linearGradient>
-      </defs>
-      <rect width="100" height="75" fill="url(#oceanG)"/>
+      <rect width="100" height="75" fill="#0f0f10"/>
 
       <!-- Grid lines — raw viewBox coords -->
-      <line x1="0" y1="${eqY}"  x2="100" y2="${eqY}"  stroke="rgba(255,255,255,0.07)" stroke-width="0.2"/>
-      <line x1="${pmX}" y1="0"  x2="${pmX}" y2="75"    stroke="rgba(255,255,255,0.07)" stroke-width="0.2"/>
-      <line x1="0" y1="${tropicY}" x2="100" y2="${tropicY}" stroke="rgba(255,210,0,0.07)" stroke-width="0.15" stroke-dasharray="1,2"/>
+      <line x1="0" y1="${eqY}"  x2="100" y2="${eqY}"  stroke="rgba(237,237,237,0.05)" stroke-width="0.15"/>
+      <line x1="${pmX}" y1="0"  x2="${pmX}" y2="75"    stroke="rgba(237,237,237,0.05)" stroke-width="0.15"/>
 
       <!-- Continents — viewBox coords, aligned with projection above -->
-      <ellipse cx="21"   cy="31"  rx="11"  ry="12.5" fill="#1a4a7a" stroke="#2a62a0" stroke-width="0.3" opacity="0.88"/><!-- N America -->
-      <ellipse cx="26"   cy="57"  rx="6.5" ry="10"   fill="#1a4a7a" stroke="#2a62a0" stroke-width="0.3" opacity="0.88"/><!-- S America -->
-      <ellipse cx="50"   cy="25"  rx="6.5" ry="6"    fill="#1a4a7a" stroke="#2a62a0" stroke-width="0.3" opacity="0.88"/><!-- Europe -->
-      <ellipse cx="50"   cy="45"  rx="7"   ry="12"   fill="#1a4a7a" stroke="#2a62a0" stroke-width="0.3" opacity="0.88"/><!-- Africa -->
-      <ellipse cx="68"   cy="20"  rx="18"  ry="6.5"  fill="#1a4a7a" stroke="#2a62a0" stroke-width="0.3" opacity="0.88"/><!-- Russia/C Asia -->
-      <ellipse cx="71.5" cy="37"  rx="4.5" ry="8.5"  fill="#1a4a7a" stroke="#2a62a0" stroke-width="0.3" opacity="0.88"/><!-- South Asia / India -->
-      <ellipse cx="81"   cy="44"  rx="3.5" ry="5.5"  fill="#1a4a7a" stroke="#2a62a0" stroke-width="0.3" opacity="0.88"/><!-- SE Asia -->
-      <ellipse cx="83"   cy="27"  rx="6"   ry="7"    fill="#1a4a7a" stroke="#2a62a0" stroke-width="0.3" opacity="0.88"/><!-- East Asia -->
-      <ellipse cx="82.5" cy="60"  rx="5.5" ry="4.5"  fill="#1a4a7a" stroke="#2a62a0" stroke-width="0.3" opacity="0.88"/><!-- Australia -->
+      <ellipse cx="21"   cy="31"  rx="11"  ry="12.5" fill="#1b1b1e" stroke="rgba(237,237,237,0.06)" stroke-width="0.2"/><!-- N America -->
+      <ellipse cx="26"   cy="57"  rx="6.5" ry="10"   fill="#1b1b1e" stroke="rgba(237,237,237,0.06)" stroke-width="0.2"/><!-- S America -->
+      <ellipse cx="50"   cy="25"  rx="6.5" ry="6"    fill="#1b1b1e" stroke="rgba(237,237,237,0.06)" stroke-width="0.2"/><!-- Europe -->
+      <ellipse cx="50"   cy="45"  rx="7"   ry="12"   fill="#1b1b1e" stroke="rgba(237,237,237,0.06)" stroke-width="0.2"/><!-- Africa -->
+      <ellipse cx="68"   cy="20"  rx="18"  ry="6.5"  fill="#1b1b1e" stroke="rgba(237,237,237,0.06)" stroke-width="0.2"/><!-- Russia/C Asia -->
+      <ellipse cx="71.5" cy="37"  rx="4.5" ry="8.5"  fill="#1b1b1e" stroke="rgba(237,237,237,0.06)" stroke-width="0.2"/><!-- South Asia / India -->
+      <ellipse cx="81"   cy="44"  rx="3.5" ry="5.5"  fill="#1b1b1e" stroke="rgba(237,237,237,0.06)" stroke-width="0.2"/><!-- SE Asia -->
+      <ellipse cx="83"   cy="27"  rx="6"   ry="7"    fill="#1b1b1e" stroke="rgba(237,237,237,0.06)" stroke-width="0.2"/><!-- East Asia -->
+      <ellipse cx="82.5" cy="60"  rx="5.5" ry="4.5"  fill="#1b1b1e" stroke="rgba(237,237,237,0.06)" stroke-width="0.2"/><!-- Australia -->
 
       <!-- Asset bubbles -->
       ${bubbles}
 
       <!-- Footnote -->
-      <text x="99" y="73.5" text-anchor="end" font-size="0.9" fill="rgba(255,255,255,0.25)">† Base counts from passive discovery + live scans</text>
+      <text x="99" y="73.5" text-anchor="end" font-size="0.9" fill="#5c5c63" font-family="Geist, sans-serif">† Base counts from passive discovery + live scans</text>
     </svg>
     <div class="geo-stat-overlay">
-      <div class="geo-stat-chip">🌏 ${total} Assets†</div>
-      <div class="geo-stat-chip">🇮🇳 India: ${indiaCnt}</div>
-      <div class="geo-stat-chip">🇺🇸 US: ${usCnt}</div>
-      <div class="geo-stat-chip">🌍 EU: ${euCnt}</div>
-      <div class="geo-stat-chip">🇸🇬 APAC: ${apacCnt}</div>
+      <span>Assets† <span class="mono">${total}</span></span>
+      <span>India <span class="mono">${indiaCnt}</span></span>
+      <span>US <span class="mono">${usCnt}</span></span>
+      <span>EU <span class="mono">${euCnt}</span></span>
+      <span>APAC <span class="mono">${apacCnt}</span></span>
     </div>`;
 }
 
@@ -1293,83 +1266,54 @@ async function loadCBOM() {
   document.getElementById('cbomWeak').textContent     = cbomSum.weak_crypto     || 0;
   document.getElementById('cbomKEMs').textContent     = Object.keys(cbomSum.kem_groups || {}).length;
 
-  // Key length bar chart
+  // Key lengths, grouped by algorithm ("ECDSA 256", "RSA 2048", ...)
   const kl     = cbomSum.key_lengths || {};
-  const klKeys = Object.keys(kl).sort((a,b) => parseInt(b)-parseInt(a));
+  const klKeys = Object.keys(kl).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   makeChart('cbomKeyChart', 'bar',
-    { labels: klKeys.length ? klKeys : ['No data'],
-      datasets: [{ label: 'Count', data: klKeys.map(k => kl[k]),
-        backgroundColor: ['#7B0000','#9B1212','#C0392B','#D4920E','#F0B429'] }] },
-    { plugins:{ legend:{ display:false } }, scales:{ y:{ beginAtZero:true, ticks:{ stepSize:1 } } } });
+    { labels: klKeys.length ? klKeys : ['No data'], datasets: [barSet(klKeys.map(k => kl[k]), NEUTRAL_BAR)] },
+    barOpts(false));
 
   // Cipher list
   renderBarList('cbomCipherList', cbomSum.cipher_usage || {});
 
-  // CA pie
-  const caDat = cbomSum.top_cas || {};
-  const caKeys = Object.keys(caDat).slice(0, 6);
-  makeChart('cbomCAChart', 'doughnut',
-    { labels: caKeys.length ? caKeys : ['No data'],
-      datasets: [{ data: caKeys.map(k => caDat[k]),
-        backgroundColor: ['#7B0000','#D4920E','#3B82F6','#16A34A','#9333EA','#EA4C3A'] }] },
-    { plugins:{ legend:{ position:'bottom', labels:{ font:{ size:11 } } } }, cutout:'55%' });
+  // Top certificate authorities
+  const caDat  = cbomSum.top_cas || {};
+  const caKeys = Object.keys(caDat).sort((a, b) => caDat[b] - caDat[a]).slice(0, 6);
+  makeChart('cbomCAChart', 'bar',
+    { labels: caKeys.length ? caKeys.map(k => k.length > 28 ? k.slice(0, 27) + '…' : k) : ['No data'],
+      datasets: [barSet(caKeys.map(k => caDat[k]), NEUTRAL_BAR)] },
+    barOpts(true));
 
-  // TLS version pie
-  const tlsDat = cbomSum.tls_versions || {};
-  const tlsKeys = Object.keys(tlsDat);
-  makeChart('cbomTLSChart', 'doughnut',
+  // TLS versions, TLS 1.3 in the accent
+  const tlsDat  = cbomSum.tls_versions || {};
+  const tlsKeys = Object.keys(tlsDat).sort().reverse();
+  makeChart('cbomTLSChart', 'bar',
     { labels: tlsKeys.length ? tlsKeys : ['No data'],
-      datasets: [{ data: tlsKeys.map(k => tlsDat[k]),
-        backgroundColor: ['#16A34A','#3B82F6','#D97706','#DC2626'] }] },
-    { plugins:{ legend:{ position:'bottom', labels:{ font:{ size:11 } } } }, cutout:'55%' });
+      datasets: [barSet(tlsKeys.map(k => tlsDat[k]), tlsKeys.map(k => /1\.3/.test(k) ? TIER.elite : NEUTRAL_BAR))] },
+    barOpts(true));
 
-  // KEM list
-  renderBarList('cbomKEMList', cbomSum.kem_groups || {});
+  // Key-exchange groups, post-quantum (ML-KEM / Kyber) ones in the accent
+  renderBarList('cbomKEMList', cbomSum.kem_groups || {}, /mlkem|kyber/i);
 }
 
-/**
- * renderBarList — Renders a sorted horizontal bar-chart list into a container.
- * Used by the CBOM page for "Cipher Suite Usage" and "KEM Groups".
- *
- * Layout (two-row stacked per item):
- *   [Full cipher/group name — no truncation]
- *   [████████░░░░░░░░░░] 12
- *
- * @param {string} containerId - ID of the target DOM element
- * @param {Object} obj         - { label: count } map, e.g. {'TLS_AES_128_GCM_SHA256': 6}
- */
-function renderBarList(containerId, obj) {
+// renderBarList draws a ranked { label: count } map as rows of name + count +
+// thin bar. Labels matching the optional `accent` regex get the accent fill.
+function renderBarList(containerId, obj, accent) {
   const el = document.getElementById(containerId);
   if (!el) return;
 
   const keys = Object.keys(obj).sort((a, b) => obj[b] - obj[a]);
-  const max  = keys.length ? obj[keys[0]] : 1;
-
   if (!keys.length) {
-    el.innerHTML = '<div style="color:#888;font-size:13px;padding:8px 0;">No data yet — run some scans first.</div>';
+    el.innerHTML = '<div class="empty-text">No data yet</div>';
     return;
   }
-
-  el.innerHTML = keys.map(k => {
-    const pct = Math.round(obj[k] / max * 100);
-    return `
-    <div style="display:flex;flex-direction:column;gap:5px;margin-bottom:2px;">
-      <span style="font-size:11px;font-family:'Courier New',monospace;font-weight:600;
-                   color:#6B7280;word-break:break-all;white-space:normal;line-height:1.4;"
-            title="${esc(k)}">${esc(k)}</span>
-      <div style="display:flex;align-items:center;gap:8px;width:100%;">
-        <div style="flex:1;min-width:40px;background:#E5E7EB;border-radius:4px;height:8px;overflow:hidden;">
-          <div style="width:${pct}%;height:100%;border-radius:4px;
-                      background:linear-gradient(90deg,#9B1C1C,#C2820A);
-                      transition:width 0.6s ease;"></div>
-        </div>
-        <span style="min-width:28px;text-align:right;font-size:12px;font-weight:700;
-                     color:#111827;flex-shrink:0;">${obj[k]}</span>
-      </div>
-    </div>`;
-  }).join('');
+  const max = obj[keys[0]] || 1;
+  el.innerHTML = keys.map(k => `
+    <div class="bar-item">
+      <div class="bar-label"><span>${esc(k)}</span><span>${obj[k]}</span></div>
+      <div class="bar-bg"><div class="bar-fill${accent && accent.test(k) ? ' accent' : ''}" style="width:${Math.round(obj[k] / max * 100)}%"></div></div>
+    </div>`).join('');
 }
-
 
 // ── PAGE: POSTURE OF PQC ─────────────────────────────────────────
 async function loadPosture() {
@@ -1383,24 +1327,29 @@ async function loadPosture() {
   const critical = posture.critical || 0;
 
   const pct = n => total ? Math.round(n/total*100) : 0;
-  document.getElementById('posHeaderElite').textContent    = `Elite-PQC Ready: ${pct(elite)}%`;
-  document.getElementById('posHeaderStandard').textContent = `Standard: ${pct(standard)}%`;
-  document.getElementById('posHeaderLegacy').textContent   = `Legacy: ${pct(legacy)}%`;
-  document.getElementById('posHeaderCritical').textContent = `Critical Apps: ${critical}`;
+  document.getElementById('posHeaderElite').textContent    = `${pct(elite)}%`;
+  document.getElementById('posHeaderStandard').textContent = `${pct(standard)}%`;
+  document.getElementById('posHeaderLegacy').textContent   = `${pct(legacy)}%`;
+  document.getElementById('posHeaderCritical').textContent = critical;
 
-  // Grade bar chart
   makeChart('posGradeChart', 'bar',
-    { labels: ['Elite-PQC', 'Critical', 'Standard', 'Legacy'],
-      datasets: [{ label: 'Count', data: [elite, critical, standard, legacy],
-        backgroundColor: ['#16A34A','#DC2626','#3B82F6','#D97706'] }] },
-    { plugins:{ legend:{ display:false } }, scales:{ y:{ beginAtZero:true, ticks:{ stepSize:1 } } } });
-
-  // Status donut
-  makeChart('posStatusChart', 'doughnut',
     { labels: ['Elite-PQC', 'Standard', 'Legacy', 'Critical'],
-      datasets: [{ data: [elite, standard, legacy, critical],
-        backgroundColor: ['#16A34A','#3B82F6','#D97706','#DC2626'] }] },
-    { plugins:{ legend:{ position:'bottom', labels:{ font:{ size:11 } } } }, cutout:'60%' });
+      datasets: [barSet([elite, standard, legacy, critical], [TIER.elite, TIER.standard, TIER.legacy, TIER.critical])] },
+    barOpts(false));
+
+  renderShare(document.getElementById('posStatusShare'), [
+    { key: 'elite',    label: 'Elite-PQC', n: elite },
+    { key: 'standard', label: 'Standard',  n: standard },
+    { key: 'legacy',   label: 'Legacy',    n: legacy },
+    { key: 'critical', label: 'Critical',  n: critical },
+  ]);
+
+  // Risk overview: one cell per asset (up to 25), coloured by verdict
+  const cells = (posture.assets || []).slice(0, 25);
+  document.getElementById('riskMatrix').innerHTML = Array.from({ length: 25 }, (_, i) => {
+    const a = cells[i];
+    return a ? `<div class="risk-cell ${verdictKey(a.verdict)}" title="${esc(a.target)}"></div>` : '<div class="risk-cell"></div>';
+  }).join('');
 
   // Assets table
   const assets = posture.assets || [];
@@ -1410,22 +1359,21 @@ async function loadPosture() {
     return;
   }
   tbody.innerHTML = assets.map(a => {
-    const vc  = a.verdict === 'safe' ? 'badge-safe' : a.verdict === 'hybrid' ? 'badge-hybrid' : 'badge-vuln';
-    const tc  = a.tier === 'Elite-PQC' ? 'badge-elite' : a.tier === 'Standard' ? 'badge-standard' : a.tier === 'Legacy' ? 'badge-legacy' : 'badge-critical';
-    const pqc = a.verdict !== 'vuln' ? '<span style="color:#16A34A;font-size:16px;">✔</span>' : '<span style="color:#DC2626;font-size:16px;">✘</span>';
+    const tk  = tierKey(a.tier);
+    const pqc = a.verdict !== 'vuln' ? '<span class="yes">Yes</span>' : '<span class="no">No</span>';
     return `<tr>
       <td><strong>${esc(a.target)}</strong></td>
-      <td>${esc(a.tls_version || '—')}</td>
-      <td style="font-size:11px;word-break:break-all;">${esc(a.kem_group || '—')}</td>
-      <td><span class="badge ${vc}">${esc(a.verdict_label || a.verdict)}</span></td>
-      <td><span class="badge ${tc}">${esc(a.tier)}</span></td>
+      <td class="mono">${esc(a.tls_version || '—')}</td>
+      <td class="mono">${esc(a.kem_group || '—')}</td>
+      <td><span class="badge ${verdictBadge(a.verdict)}">${esc(a.verdict_label || a.verdict)}</span></td>
+      <td><span class="badge badge-${tk}">${esc(a.tier)}</span></td>
       <td>
         <div class="score-bar-wrap">
-          <div class="score-bar-bg"><div class="score-bar" style="width:${a.score/10}%"></div></div>
-          <span style="font-size:12px;font-weight:700;">${a.score}</span>
+          <div class="score-bar-bg"><div class="score-bar ${tk}" style="width:${a.score/10}%"></div></div>
+          <span class="score-num">${a.score}</span>
         </div>
       </td>
-      <td style="text-align:center;">${pqc}</td>
+      <td>${pqc}</td>
     </tr>`;
   }).join('');
 }
@@ -1439,9 +1387,8 @@ async function loadRating() {
   const tier  = rating.tier || 'Legacy';
 
   document.getElementById('ratingScore').textContent = score;
-  const badgeEl = document.getElementById('ratingTierBadge');
-  badgeEl.textContent = tier + (tier === 'Elite-PQC' ? '\nIndicates stronger security posture' : '');
-  badgeEl.className = 'rating-tier-badge ' + (tier === 'Critical' ? 'critical' : tier === 'Legacy' ? 'legacy' : tier === 'Standard' ? 'standard' : '');
+  document.getElementById('ratingTierBadge').innerHTML = `<i class="dot ${tierKey(tier)}"></i>${esc(tier)}`;
+  renderScoreScale(document.getElementById('ratingScoreScale'), score);
 
   // Per-asset table
   const assets = rating.assets || [];
@@ -1451,17 +1398,17 @@ async function loadRating() {
     return;
   }
   tbody.innerHTML = assets.map((a, i) => {
-    const tc = a.tier === 'Elite-PQC' ? 'badge-elite' : a.tier === 'Standard' ? 'badge-standard' : a.tier === 'Legacy' ? 'badge-legacy' : 'badge-critical';
+    const tk = tierKey(a.tier);
     return `<tr>
-      <td>${i+1}</td>
+      <td class="mono muted">${i+1}</td>
       <td><strong>${esc(a.target)}</strong></td>
       <td>
         <div class="score-bar-wrap">
-          <div class="score-bar-bg"><div class="score-bar" style="width:${a.score/10}%"></div></div>
-          <strong style="font-size:13px;">${a.score}</strong>
+          <div class="score-bar-bg"><div class="score-bar ${tk}" style="width:${a.score/10}%"></div></div>
+          <span class="score-num">${a.score}</span>
         </div>
       </td>
-      <td><span class="badge ${tc}">${esc(a.tier)}</span></td>
+      <td><span class="badge badge-${tk}">${esc(a.tier)}</span></td>
     </tr>`;
   }).join('');
 }
@@ -1472,16 +1419,18 @@ function loadReporting() {
   const d = new Date(); d.setMonth(d.getMonth() + 1);
   const dateEl = document.getElementById('schedDate');
   if (dateEl) dateEl.value = d.toISOString().split('T')[0];
+  if (!document.querySelector('.report-type-card.active')) showReportPanel('exec');
 }
 
 function showReportPanel(type) {
+  document.querySelectorAll('.report-type-card').forEach(c => c.classList.toggle('active', c.dataset.report === type));
   document.querySelectorAll('.report-panel').forEach(p => p.classList.add('hidden'));
   document.getElementById('report-' + type).classList.remove('hidden');
 }
 
 async function generateExecReport() {
   const status = document.getElementById('execReportStatus');
-  setStatus(status, 'loading', '⏳ Generating Executive Summary PDF…');
+  setStatus(status, 'loading', 'Generating the executive summary PDF');
   try {
     // Gather data
     const [stats, posture, rating] = await Promise.all([
@@ -1490,9 +1439,9 @@ async function generateExecReport() {
       api('GET', '/cyber-rating').catch(() => ({})),
     ]);
     generateExecPDF(stats, posture, rating);
-    setStatus(status, 'ok', '✅ PDF downloaded successfully');
+    setStatus(status, 'ok', 'PDF downloaded');
   } catch (e) {
-    setStatus(status, 'error', `❌ ${e.message}`);
+    setStatus(status, 'error', e.message);
   }
 }
 
@@ -1503,13 +1452,13 @@ function generateExecPDF(stats, posture, rating) {
 
   // ── Page 1: Text summary ─────────────────────────────────────────
   // Header band
-  doc.setFillColor(123, 0, 0);
+  doc.setFillColor(25, 25, 27);
   doc.rect(0, 0, W, 35, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFontSize(22); doc.setFont('helvetica', 'bold');
   doc.text('QuantumSentry', 14, 16);
   doc.setFontSize(11); doc.setFont('helvetica', 'normal');
-  doc.text('PNB PQC Readiness — Executive Summary', 14, 24);
+  doc.text('PQC readiness — executive summary', 14, 24);
   doc.setFontSize(9);
   doc.text(`Generated: ${new Date().toLocaleString('en-IN')}`, 14, 31);
   doc.text('PSB Cybersecurity Hackathon 2026', W - 14, 31, { align: 'right' });
@@ -1518,7 +1467,7 @@ function generateExecPDF(stats, posture, rating) {
 
   // ── KPI section ──────────────────────────────────────────────────
   const sectionHeader = (title) => {
-    doc.setFillColor(212, 146, 14);
+    doc.setFillColor(76, 195, 138);
     doc.rect(14, y - 2, W - 28, 0.5, 'F');
     doc.setFont('helvetica', 'bold'); doc.setFontSize(13);
     doc.text(title, 14, y + 4); y += 12;
@@ -1546,10 +1495,10 @@ function generateExecPDF(stats, posture, rating) {
   sectionHeader('Posture of PQC');
   doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
   [
-    ['Elite-PQC Ready',  pct(posture.elite)    + '%  (' + (posture.elite    || 0) + ' assets)', '#16A34A'],
-    ['Standard',         pct(posture.standard) + '%  (' + (posture.standard || 0) + ' assets)', '#3B82F6'],
-    ['Legacy',           pct(posture.legacy)   + '%  (' + (posture.legacy   || 0) + ' assets)', '#D97706'],
-    ['Critical',         (posture.critical || 0) + ' assets requiring immediate action',         '#DC2626'],
+    ['Elite-PQC Ready',  pct(posture.elite)    + '%  (' + (posture.elite    || 0) + ' assets)', '#4cc38a'],
+    ['Standard',         pct(posture.standard) + '%  (' + (posture.standard || 0) + ' assets)', '#8e9cb4'],
+    ['Legacy',           pct(posture.legacy)   + '%  (' + (posture.legacy   || 0) + ' assets)', '#e0a350'],
+    ['Critical',         (posture.critical || 0) + ' assets requiring immediate action',         '#e5484d'],
   ].forEach(([k, v, col]) => {
     const [r, g, b] = col.match(/\w\w/g).map(h => parseInt(h, 16));
     doc.setFillColor(r, g, b); doc.rect(12, y - 3.5, 2, 4, 'F');
@@ -1582,14 +1531,14 @@ function generateExecPDF(stats, posture, rating) {
   }
 
   // ── Page 1 footer ────────────────────────────────────────────────
-  doc.setFillColor(123, 0, 0);
+  doc.setFillColor(25, 25, 27);
   doc.rect(0, 282, W, 15, 'F');
   doc.setTextColor(255, 255, 255); doc.setFontSize(8);
-  doc.text('QuantumSentry · PNB Cybersecurity Hackathon 2026 · CONFIDENTIAL — Page 1', W / 2, 290, { align: 'center' });
+  doc.text('QuantumSentry · Confidential · Page 1', W / 2, 290, { align: 'center' });
 
   // ── Page 2: Charts ───────────────────────────────────────────────
   doc.addPage();
-  doc.setFillColor(123, 0, 0);
+  doc.setFillColor(25, 25, 27);
   doc.rect(0, 0, W, 20, 'F');
   doc.setTextColor(255, 255, 255); doc.setFontSize(16); doc.setFont('helvetica', 'bold');
   doc.text('Visual Analytics — Charts & Graphs', 14, 13);
@@ -1602,24 +1551,23 @@ function generateExecPDF(stats, posture, rating) {
     try {
       const imgData = canvas.toDataURL('image/png');
       doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
-      doc.setFillColor(212, 146, 14); doc.rect(14, imgY - 2, W - 28, 0.4, 'F');
+      doc.setFillColor(76, 195, 138); doc.rect(14, imgY - 2, W - 28, 0.4, 'F');
       doc.text(title, 14, imgY + 4);
       doc.addImage(imgData, 'PNG', 14, imgY + 8, 85, imgH);
     } catch (_) {}
   };
 
-  // Posture donut (page 1 loads it)
-  addChart('postureChart',   'Posture of PQC — Tier Distribution',       28, 52);
-  addChart('cbomKeyChart',   'CBOM — Key Length Distribution',            90, 52);
-  addChart('ratingBarChart', 'Cyber Rating — Score Breakdown',           152, 52);
-  addChart('cbomCAChart',    'CBOM — Top Certificate Authorities',        28, 52);
-  addChart('cbomTLSChart',   'CBOM — TLS Version Mix',                   90, 52);
+  // Only charts already drawn (pages the user has opened) have content
+  addChart('posGradeChart', 'Posture of PQC — assets by tier',      28, 52);
+  addChart('cbomKeyChart',  'CBOM — key lengths',                   90, 52);
+  addChart('cbomCAChart',   'CBOM — top certificate authorities',  152, 52);
+  addChart('cbomTLSChart',  'CBOM — TLS versions',                 214, 52);
 
   // ── Page 2 footer ────────────────────────────────────────────────
-  doc.setFillColor(123, 0, 0);
+  doc.setFillColor(25, 25, 27);
   doc.rect(0, 282, W, 15, 'F');
   doc.setTextColor(255, 255, 255); doc.setFontSize(8);
-  doc.text('QuantumSentry · PNB Cybersecurity Hackathon 2026 · CONFIDENTIAL — Page 2', W / 2, 290, { align: 'center' });
+  doc.text('QuantumSentry · Confidential · Page 2', W / 2, 290, { align: 'center' });
 
   doc.save('QuantumSentry_Executive_Report.pdf');
 }
@@ -1627,13 +1575,13 @@ function generateExecPDF(stats, posture, rating) {
 async function generateOnDemandReport() {
   const type   = document.getElementById('ondemandType').value;
   const status = document.getElementById('ondemandStatus');
-  setStatus(status, 'loading', `⏳ Generating ${type} report…`);
+  setStatus(status, 'loading', `Generating the ${type} report`);
   try {
     // For all on-demand types, generate executive PDF with available data
     await generateExecReport();
-    setStatus(status, 'ok', `✅ Report downloaded`);
+    setStatus(status, 'ok', 'Report downloaded');
   } catch (e) {
-    setStatus(status, 'error', `❌ ${e.message}`);
+    setStatus(status, 'error', e.message);
   }
 }
 
@@ -1653,14 +1601,7 @@ function relativeTime(ts) {
 }
 
 function setStatus(el, type, msg) {
-  el.classList.remove('hidden');
-  const styles = {
-    loading: { bg:'#FEF9C3', fg:'#854D0E' },
-    ok:      { bg:'#D1FAE5', fg:'#065F46' },
-    error:   { bg:'#FEE2E2', fg:'#991B1B' },
-  };
-  const s = styles[type] || styles.ok;
-  el.style.background = s.bg; el.style.color = s.fg;
+  el.className = 'scan-status ' + type;  // loading | ok | error, styled in style.css
   el.textContent = msg;
 }
 
