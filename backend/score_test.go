@@ -105,15 +105,19 @@ func TestPostureAndRatingTiersAgree(t *testing.T) {
 
 func TestKeyBucket(t *testing.T) {
 	tests := []struct {
+		alg  string
 		bits int
 		want string
 	}{
-		{0, "<1024"}, {1023, "<1024"}, {1024, "1024"}, {2048, "2048"},
-		{3072, "3072"}, {4095, "3072"}, {4096, "4096"}, {8192, "4096"},
+		{"RSA", 0, "RSA <1024"}, {"RSA", 1023, "RSA <1024"}, {"RSA", 1024, "RSA 1024"},
+		{"RSA", 2048, "RSA 2048"}, {"RSA", 3072, "RSA 3072"}, {"RSA", 4095, "RSA 3072"},
+		{"RSA", 4096, "RSA 4096"}, {"RSA", 8192, "RSA 4096"}, {"", 2048, "RSA 2048"},
+		// EC keys are never bucketed against RSA sizes.
+		{"ECDSA", 256, "ECDSA 256"}, {"ECDSA", 384, "ECDSA 384"}, {"Ed25519", 256, "Ed25519 256"},
 	}
 	for _, tc := range tests {
-		if got := keyBucket(tc.bits); got != tc.want {
-			t.Errorf("keyBucket(%d) = %s, want %s", tc.bits, got, tc.want)
+		if got := keyBucket(tc.alg, tc.bits); got != tc.want {
+			t.Errorf("keyBucket(%q, %d) = %s, want %s", tc.alg, tc.bits, got, tc.want)
 		}
 	}
 }

@@ -13,6 +13,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -72,7 +73,7 @@ func handleStats(c *gin.Context) {
 // CBOMSummaryResponse is the payload for GET /cbom/summary.
 type CBOMSummaryResponse struct {
 	CipherUsage   map[string]int `json:"cipher_usage"` // cipher_suite → count
-	KeyLengths    map[string]int `json:"key_lengths"`  // "2048 bits" → count
+	KeyLengths    map[string]int `json:"key_lengths"`  // "RSA 2048" / "ECDSA 256" → count
 	TopCAs        map[string]int `json:"top_cas"`      // issuer CN → count
 	TLSVersions   map[string]int `json:"tls_versions"` // "TLS 1.3" → count
 	KEMGroups     map[string]int `json:"kem_groups"`   // selected_group → count
@@ -115,9 +116,10 @@ func handleCBOMSummary(c *gin.Context) {
 					SelectedGroup string `json:"selected_group"`
 				} `json:"protocols"`
 				Certificates []struct {
-					Issuer        string `json:"issuer"`
-					PublicKeySize int    `json:"public_key_size"`
-					ValidTo       string `json:"valid_to"`
+					Issuer             string `json:"issuer"`
+					PublicKeyAlgorithm string `json:"public_key_algorithm"`
+					PublicKeySize      int    `json:"public_key_size"`
+					ValidTo            string `json:"valid_to"`
 				} `json:"certificates"`
 			} `json:"assets"`
 		}
@@ -153,7 +155,7 @@ func handleCBOMSummary(c *gin.Context) {
 				}
 				// Key length bucket.
 				if cert.PublicKeySize > 0 {
-					bucket := keyBucket(cert.PublicKeySize)
+					bucket := keyBucket(cert.PublicKeyAlgorithm, cert.PublicKeySize)
 					resp.KeyLengths[bucket]++
 				}
 				// Expiry countdown.
@@ -175,19 +177,24 @@ func handleCBOMSummary(c *gin.Context) {
 	c.JSON(http.StatusOK, resp)
 }
 
-// keyBucket normalises a key size (bits) into a display bucket string.
-func keyBucket(bits int) string {
+// keyBucket normalises a key into a display bucket such as "RSA 2048" or
+// "ECDSA 256". Only RSA sizes are bucketed: an EC key's size is not comparable
+// to an RSA modulus (a 256-bit EC key is about as strong as RSA-3072).
+func keyBucket(alg string, bits int) string {
+	if alg != "" && alg != "RSA" {
+		return fmt.Sprintf("%s %d", alg, bits)
+	}
 	switch {
 	case bits >= 4096:
-		return "4096"
+		return "RSA 4096"
 	case bits >= 3072:
-		return "3072"
+		return "RSA 3072"
 	case bits >= 2048:
-		return "2048"
+		return "RSA 2048"
 	case bits >= 1024:
-		return "1024"
+		return "RSA 1024"
 	default:
-		return "<1024"
+		return "RSA <1024"
 	}
 }
 
