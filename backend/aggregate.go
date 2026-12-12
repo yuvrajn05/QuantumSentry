@@ -38,7 +38,7 @@ type StatsResponse struct {
 
 // handleStats aggregates high-level KPIs from the scans table.
 func handleStats(c *gin.Context) {
-	records, err := GetHistory(500)
+	records, err := GetHistory(scanScope(c), 500)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -86,7 +86,7 @@ type CBOMSummaryResponse struct {
 
 // handleCBOMSummary iterates all CBOM JSON blobs and aggregates cryptographic data.
 func handleCBOMSummary(c *gin.Context) {
-	records, err := GetHistory(500) // lightweight — no cbom_json
+	records, err := GetHistory(scanScope(c), 500) // lightweight — no cbom_json
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -224,7 +224,7 @@ type AssetPosture struct {
 
 // handlePosture returns PQC posture breakdown across all scanned assets.
 func handlePosture(c *gin.Context) {
-	records, err := GetHistory(200)
+	records, err := GetHistory(scanScope(c), 200)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -307,7 +307,7 @@ type AssetRatingEntry struct {
 
 // handleCyberRating computes the enterprise-level cyber-rating score.
 func handleCyberRating(c *gin.Context) {
-	records, err := GetHistory(200)
+	records, err := GetHistory(scanScope(c), 200)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

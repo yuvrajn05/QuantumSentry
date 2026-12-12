@@ -116,6 +116,7 @@ func setupRouter() *gin.Engine {
 
 	// ── Auth routes (public) ───────────────────────────────────────────────
 	r.POST("/auth/login", handleLogin)
+	r.POST("/auth/demo", handleDemoSession)
 	r.GET("/auth/me", AuthMiddleware(), handleMe)
 
 	// ── Protected routes ──────────────────────────────────────────────────
@@ -146,7 +147,7 @@ func setupRouter() *gin.Engine {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 				return
 			}
-			persistScan(target, cbomBytes)
+			persistScan(target, cbomBytes, scanScope(c))
 			c.Data(http.StatusOK, "application/json", cbomBytes)
 		})
 
@@ -198,6 +199,7 @@ func setupRouter() *gin.Engine {
 			}
 
 			results := make([]Result, len(targets))
+			owner := scanScope(c)
 
 			// Semaphore to cap concurrency at 3 simultaneous scans
 			sem := make(chan struct{}, 3)
@@ -220,7 +222,7 @@ func setupRouter() *gin.Engine {
 						results[idx] = Result{Target: tgt, Status: "error", Error: err.Error()}
 						return
 					}
-					persistScan(tgt, cbomBytes)
+					persistScan(tgt, cbomBytes, owner)
 					results[idx] = Result{Target: tgt, Status: "ok", CBOM: json.RawMessage(cbomBytes)}
 				}(i, target)
 			}
@@ -234,7 +236,7 @@ func setupRouter() *gin.Engine {
 
 		// ── GET /history ─────────────────────────────────────────────────────
 		protected.GET("/history", RequireRole("admin", "auditor"), func(c *gin.Context) {
-			records, err := GetHistory(50)
+			records, err := GetHistory("", 50)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 				return
@@ -395,7 +397,7 @@ type cbomMeta struct {
 }
 
 // persistScan parses the CBOM bytes and saves a record to SQLite.
-func persistScan(target string, cbomBytes []byte) {
+func persistScan(target string, cbomBytes []byte, owner string) {
 	var meta cbomMeta
 	if err := json.Unmarshal(cbomBytes, &meta); err != nil || meta.ScanID == "" {
 		return
@@ -410,6 +412,7 @@ func persistScan(target string, cbomBytes []byte) {
 		TLSVersion:    safeGet(meta.Assets, 0),
 		SelectedGroup: safeGetGroup(meta.Assets, 0),
 		CBOMJson:      string(cbomBytes),
+		Owner:         owner,
 	})
 }
 

@@ -12,6 +12,9 @@ package main
 //	                      (see initUsersTable)
 //	QS_DEMO_SEED_SCANS    "true": scan every allowlisted target once at
 //	                      startup, so the dashboard has real data to show
+//	QS_DEMO_SESSIONS      "true": POST /auth/demo gives each visitor a
+//	                      throwaway viewer account that sees only its own
+//	                      scans (no shared password, no shared data)
 //	QS_SCAN_PUBLIC_ONLY   "true": any host may be scanned, but only on port
 //	                      443 and only at a public IP address (blocks SSRF:
 //	                      probing localhost, the private network or the
@@ -19,10 +22,13 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"strconv"
@@ -30,6 +36,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"golang.org/x/time/rate"
 )
 
@@ -96,7 +103,7 @@ func seedDemoScans() {
 			log.Printf("demo seed: %s: %v", target, err)
 			continue
 		}
-		persistScan(target, cbom)
+		persistScan(target, cbom, "")
 		log.Printf("demo seed: scanned %s", target)
 	}
 }
@@ -181,4 +188,49 @@ func resolvePublic(target string) (string, error) {
 		return v6, nil
 	}
 	return "", fmt.Errorf("%s does not resolve to a public IP address", host)
+}
+
+// demoPrefix starts every demo-session username; no seeded account uses it.
+const demoPrefix = "demo-"
+
+// scanScope returns the owner that the request's scans are stored under and
+// filtered by: the demo session's username, or "" (all scans) for regular
+// accounts.
+func scanScope(c *gin.Context) string {
+	if u := currentUser(c); strings.HasPrefix(u, demoPrefix) {
+		return u
+	}
+	return ""
+}
+
+// demoSessionLimiter caps new demo sessions across all visitors. It is global
+// rather than per IP because the client IP behind a hosting proxy can be
+// forged through X-Forwarded-For.
+var demoSessionLimiter = rate.NewLimiter(rate.Limit(30.0/60), 30)
+
+// handleDemoSession issues a token for a new throwaway viewer account, when
+// QS_DEMO_SESSIONS=true. The account exists only in the token: nothing is
+// written to the users table.
+func handleDemoSession(c *gin.Context) {
+	if os.Getenv("QS_DEMO_SESSIONS") != "true" {
+		c.JSON(http.StatusNotFound, gin.H{"error": "demo sessions are disabled"})
+		return
+	}
+	if !demoSessionLimiter.Allow() {
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many new demo sessions, try again in a minute"})
+		return
+	}
+	b := make([]byte, 4)
+	if _, err := rand.Read(b); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not create session"})
+		return
+	}
+	u := &User{Username: demoPrefix + hex.EncodeToString(b), Role: "viewer"}
+	token, err := generateToken(u)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not create session"})
+		return
+	}
+	LogAudit("DEMO_SESSION", u.Username, "OK", "")
+	c.JSON(http.StatusOK, gin.H{"token": token, "username": u.Username, "role": u.Role})
 }

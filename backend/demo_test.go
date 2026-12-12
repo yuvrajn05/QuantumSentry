@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/netip"
+	"strings"
 	"testing"
 )
 
@@ -173,5 +175,82 @@ func TestResolvePublicOffByDefault(t *testing.T) {
 	t.Setenv("QS_SCAN_PUBLIC_ONLY", "")
 	if got, err := resolvePublic("127.0.0.1:22"); err != nil || got != "" {
 		t.Errorf("resolvePublic with the mode off = %q, %v; want \"\", nil", got, err)
+	}
+}
+
+func demoSession(t *testing.T, r http.Handler) string {
+	t.Helper()
+	w := doRequest(t, r, "POST", "/auth/demo", "", "")
+	var resp struct{ Token, Username, Role string }
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil || resp.Token == "" {
+		t.Fatalf("demo session: status %d body %s", w.Code, w.Body)
+	}
+	if !strings.HasPrefix(resp.Username, "demo-") || resp.Role != "viewer" {
+		t.Fatalf("demo session = %s/%s, want demo-*/viewer", resp.Username, resp.Role)
+	}
+	return resp.Token
+}
+
+func totalScans(t *testing.T, r http.Handler, token string) int {
+	t.Helper()
+	w := doRequest(t, r, "GET", "/stats", token, "")
+	var resp struct {
+		TotalScans int `json:"total_scans"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("stats: %v (%s)", err, w.Body)
+	}
+	return resp.TotalScans
+}
+
+func TestDemoSessionsDisabledByDefault(t *testing.T) {
+	t.Setenv("QS_DEMO_SESSIONS", "")
+	if w := doRequest(t, setupRouter(), "POST", "/auth/demo", "", ""); w.Code != http.StatusNotFound {
+		t.Errorf("status %d, want 404", w.Code)
+	}
+}
+
+// Each demo visitor sees only the scans they ran; regular accounts see all.
+func TestDemoSessionsSeeOnlyTheirOwnScans(t *testing.T) {
+	t.Setenv("QS_DEMO_SESSIONS", "true")
+	useFakeScanner(t, "ok")
+	r := setupRouter()
+	a, b := demoSession(t, r), demoSession(t, r)
+	admin := login(t, r, "admin", adminPW)
+	before := totalScans(t, r, admin)
+
+	for _, tc := range []struct{ token, target string }{
+		{a, "example.com:443"}, {a, "cloudflare.com:443"}, {b, "github.com:443"},
+	} {
+		if w := doRequest(t, r, "GET", "/scan?target="+tc.target, tc.token, ""); w.Code != http.StatusOK {
+			t.Fatalf("scan %s: status %d body %s", tc.target, w.Code, w.Body)
+		}
+	}
+	if got := totalScans(t, r, a); got != 2 {
+		t.Errorf("session A sees %d scans, want 2", got)
+	}
+	if got := totalScans(t, r, b); got != 1 {
+		t.Errorf("session B sees %d scans, want 1", got)
+	}
+	if got := totalScans(t, r, admin); got != before+3 {
+		t.Errorf("admin sees %d scans, want %d", got, before+3)
+	}
+}
+
+// With QS_SCAN_PUBLIC_ONLY the checked IP reaches the scanner as --connect.
+func TestPublicOnlyPassesPinnedIPToScanner(t *testing.T) {
+	t.Setenv("QS_SCAN_PUBLIC_ONLY", "true")
+	useFakeScanner(t, "ok")
+	r := setupRouter()
+	admin := login(t, r, "admin", adminPW)
+
+	w := doRequest(t, r, "GET", "/scan?target=8.8.8.8:443", admin, "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "--connect 8.8.8.8") {
+		t.Errorf("status %d body %s, want 200 with --connect 8.8.8.8", w.Code, w.Body)
+	}
+	for _, target := range []string{"127.0.0.1:443", "169.254.169.254:443", "8.8.8.8:22"} {
+		if w := doRequest(t, r, "GET", "/scan?target="+target, admin, ""); w.Code != http.StatusForbidden {
+			t.Errorf("%s: status %d, want 403", target, w.Code)
+		}
 	}
 }

@@ -23,7 +23,7 @@ func TestConcurrentDBAccess(t *testing.T) {
 		}()
 		go func() {
 			defer wg.Done()
-			if _, err := GetHistory(50); err != nil {
+			if _, err := GetHistory("", 50); err != nil {
 				errs <- err
 			}
 		}()

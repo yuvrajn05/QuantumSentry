@@ -122,6 +122,16 @@ func runMigrations() {
 	if _, err := DB.Exec(schema); err != nil {
 		log.Fatal("Migration failed:", err)
 	}
+
+	// owner: the demo session that ran the scan ("" for regular accounts).
+	// Added after the first release, so older databases get the column here.
+	var hasOwner int
+	_ = DB.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('scans') WHERE name = 'owner'`).Scan(&hasOwner)
+	if hasOwner == 0 {
+		if _, err := DB.Exec(`ALTER TABLE scans ADD COLUMN owner TEXT NOT NULL DEFAULT ''`); err != nil {
+			log.Fatal("Migration failed:", err)
+		}
+	}
 }
 
 // ── Scan operations ──────────────────────────────────────────────────────────
@@ -136,6 +146,7 @@ type ScanRecord struct {
 	TLSVersion    string `json:"tls_version"`
 	SelectedGroup string `json:"selected_group"`
 	CBOMJson      string `json:"cbom_json,omitempty"` // omitted in list views
+	Owner         string `json:"-"`                   // demo session that ran it, or ""
 }
 
 // SaveScan persists a completed scan result.
@@ -143,24 +154,26 @@ type ScanRecord struct {
 func SaveScan(r ScanRecord) error {
 	_, err := DB.Exec(`
 		INSERT OR REPLACE INTO scans
-			(id, timestamp, target, verdict, verdict_label, tls_version, selected_group, cbom_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			(id, timestamp, target, verdict, verdict_label, tls_version, selected_group, cbom_json, owner)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.Timestamp, r.Target,
 		r.Verdict, r.VerdictLabel,
 		r.TLSVersion, r.SelectedGroup,
-		r.CBOMJson,
+		r.CBOMJson, r.Owner,
 	)
 	return err
 }
 
-// GetHistory returns the last `limit` scans ordered newest-first.
+// GetHistory returns the last `limit` scans ordered newest-first. A non-empty
+// owner limits it to that demo session's scans; "" returns every scan.
 // The cbom_json column is intentionally excluded for list performance.
-func GetHistory(limit int) ([]ScanRecord, error) {
+func GetHistory(owner string, limit int) ([]ScanRecord, error) {
 	rows, err := DB.Query(`
 		SELECT id, timestamp, target, verdict, verdict_label, tls_version, selected_group
 		FROM scans
+		WHERE ? = '' OR owner = ?
 		ORDER BY timestamp DESC
-		LIMIT ?`, limit)
+		LIMIT ?`, owner, owner, limit)
 	if err != nil {
 		return nil, err
 	}
