@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"net/http"
+	"net/netip"
 	"testing"
 )
 
@@ -95,5 +98,80 @@ func TestSeedDemoScans(t *testing.T) {
 	seedDemoScans()
 	if got := scanRowCount(t) - before; got != 2 {
 		t.Errorf("seedDemoScans stored %d scans, want 2", got)
+	}
+}
+
+func TestIsPublicIP(t *testing.T) {
+	cases := map[string]bool{
+		"8.8.8.8":             true,
+		"140.82.114.3":        true,
+		"2606:4700::1111":     true,
+		"127.0.0.1":           false,
+		"10.1.2.3":            false,
+		"172.16.0.1":          false,
+		"192.168.1.1":         false,
+		"169.254.169.254":     false, // cloud metadata service
+		"100.64.0.1":          false, // carrier-grade NAT
+		"0.0.0.0":             false,
+		"255.255.255.255":     false,
+		"224.0.0.1":           false, // multicast
+		"::1":                 false,
+		"fe80::1":             false,
+		"fd00::1":             false,
+		"::ffff:10.0.0.1":     false, // IPv4-mapped private
+		"64:ff9b::a00:1":      false, // NAT64 of 10.0.0.1
+		"2001:db8::1":         false,
+		"::ffff:140.82.114.3": true,
+	}
+	for ip, want := range cases {
+		if got := isPublicIP(netip.MustParseAddr(ip)); got != want {
+			t.Errorf("isPublicIP(%s) = %v, want %v", ip, got, want)
+		}
+	}
+}
+
+func TestResolvePublic(t *testing.T) {
+	t.Setenv("QS_SCAN_PUBLIC_ONLY", "true")
+	orig := lookupIPs
+	defer func() { lookupIPs = orig }()
+	lookupIPs = func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "public.test":
+			return []netip.Addr{netip.MustParseAddr("2606:4700::1111"), netip.MustParseAddr("1.1.1.1")}, nil
+		case "v6only.test":
+			return []netip.Addr{netip.MustParseAddr("2606:4700::1111")}, nil
+		case "internal.test":
+			return []netip.Addr{netip.MustParseAddr("10.0.0.5")}, nil
+		case "mixed.test":
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("8.8.8.8")}, nil
+		}
+		return nil, errors.New("no such host")
+	}
+
+	ok := map[string]string{
+		"public.test:443": "1.1.1.1", // IPv4 preferred
+		"v6only.test:443": "2606:4700::1111",
+		"mixed.test:443":  "8.8.8.8", // only the public address is ever dialled
+		"8.8.8.8:443":     "8.8.8.8",
+	}
+	for target, want := range ok {
+		if got, err := resolvePublic(target); err != nil || got != want {
+			t.Errorf("resolvePublic(%s) = %q, %v; want %q", target, got, err, want)
+		}
+	}
+	for _, target := range []string{
+		"internal.test:443", "127.0.0.1:443", "169.254.169.254:443",
+		"localhost.invalid:443", "public.test:22", "public.test:8443",
+	} {
+		if got, err := resolvePublic(target); err == nil {
+			t.Errorf("resolvePublic(%s) = %q, want an error", target, got)
+		}
+	}
+}
+
+func TestResolvePublicOffByDefault(t *testing.T) {
+	t.Setenv("QS_SCAN_PUBLIC_ONLY", "")
+	if got, err := resolvePublic("127.0.0.1:22"); err != nil || got != "" {
+		t.Errorf("resolvePublic with the mode off = %q, %v; want \"\", nil", got, err)
 	}
 }

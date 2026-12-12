@@ -136,7 +136,12 @@ func setupRouter() *gin.Engine {
 				c.JSON(http.StatusTooManyRequests, gin.H{"error": "scan rate limit reached, try again in a minute"})
 				return
 			}
-			cbomBytes, err := runScan(target)
+			connectIP, err := resolvePublic(target)
+			if err != nil {
+				c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+				return
+			}
+			cbomBytes, err := runScan(target, connectIP)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 				return
@@ -205,7 +210,12 @@ func setupRouter() *gin.Engine {
 					sem <- struct{}{}        // acquire
 					defer func() { <-sem }() // release
 
-					cbomBytes, err := runScan(tgt)
+					connectIP, err := resolvePublic(tgt)
+					if err != nil {
+						results[idx] = Result{Target: tgt, Status: "error", Error: err.Error()}
+						return
+					}
+					cbomBytes, err := runScan(tgt, connectIP)
 					if err != nil {
 						results[idx] = Result{Target: tgt, Status: "error", Error: err.Error()}
 						return
@@ -300,14 +310,29 @@ func scannerPath() string {
 // request (or a bulk-scan worker) forever.
 const scanTimeout = 20 * time.Second
 
+// scanSlots limits how many scanner processes run at once.
+var scanSlots = make(chan struct{}, 4)
+
 // runScan invokes the scanner binary for a single target and returns its CBOM JSON.
 //
 // Optional settings:
 //
 //	QS_CAPTURE_IFACE=<device>    capture interface (default: scanner auto-detects)
 //	QS_SCANNER_NO_CAPTURE=true   TLS-only scan, no packet capture privileges needed
-func runScan(target string) ([]byte, error) {
+func runScan(target, connectIP string) ([]byte, error) {
+	// Cap scanner processes across all requests, so many visitors at once
+	// cannot exhaust a small host's memory.
+	select {
+	case scanSlots <- struct{}{}:
+		defer func() { <-scanSlots }()
+	case <-time.After(scanTimeout):
+		return nil, errors.New("server busy, try again shortly")
+	}
+
 	args := []string{}
+	if connectIP != "" {
+		args = append(args, "--connect", connectIP)
+	}
 	if iface := os.Getenv("QS_CAPTURE_IFACE"); iface != "" {
 		args = append(args, "--iface", iface)
 	}

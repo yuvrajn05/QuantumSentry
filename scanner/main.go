@@ -525,11 +525,18 @@ func main() {
 		"Skip packet capture (no admin/root or Npcap needed). The CBOM is\n"+
 			"built from the TLS handshake only, without supported_groups.",
 	)
+	connectFlag := flag.String(
+		"connect",
+		"",
+		"Dial this IP instead of resolving the host again; the host is still\n"+
+			"sent as SNI. The backend passes the address it already checked, so\n"+
+			"DNS cannot change between the check and the scan.",
+	)
 	flag.Parse()
 
 	args := flag.Args()
 	if len(args) < 1 {
-		fmt.Println("Usage: ./scanner [--iface <device>] [--no-capture] <host:port>")
+		fmt.Println("Usage: ./scanner [--iface <device>] [--no-capture] [--connect <ip>] <host:port>")
 		fmt.Println("Example: ./scanner google.com:443")
 		return
 	}
@@ -538,6 +545,13 @@ func main() {
 	host, port, err := net.SplitHostPort(target)
 	if err != nil {
 		log.Fatal("Invalid target format — expected host:port (e.g. google.com:443)")
+	}
+	dialHost := host
+	if *connectFlag != "" {
+		if net.ParseIP(*connectFlag) == nil {
+			log.Fatal("--connect must be an IP address")
+		}
+		dialHost = *connectFlag
 	}
 
 	// ── Packet capture setup (optional) ────────────────────────────────────
@@ -548,11 +562,11 @@ func main() {
 	if !*noCapture {
 		device := *deviceFlag
 		if device == "" {
-			device, err = pickDevice(host, port)
+			device, err = pickDevice(dialHost, port)
 		}
 		var handle *pcap.Handle
 		if err == nil {
-			handle, err = openCapture(device, host, port)
+			handle, err = openCapture(device, dialHost, port)
 		}
 		if err != nil {
 			log.Printf("warning: packet capture unavailable (%v); continuing with TLS-only scan", err)
@@ -579,7 +593,7 @@ func main() {
 		if packets != nil {
 			time.Sleep(200 * time.Millisecond)
 		}
-		res, err := dialTLS(target, host)
+		res, err := dialTLS(net.JoinHostPort(dialHost, port), host)
 		if err != nil {
 			errCh <- err
 			return
