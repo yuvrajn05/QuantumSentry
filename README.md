@@ -115,17 +115,35 @@ A plain `GET /healthz` from the same client took 0.40–0.67 s, so roughly half 
 
 ### What the live scans found
 
-A scan of 5 public sites ([`targets-demo.txt`](targets-demo.txt)) on 11 Dec 2026 (an earlier scan on 10 Dec also found 4 of 5 hybrid). All 5 use TLS 1.3 with `TLS_AES_128_GCM_SHA256`; they differ in the key exchange:
+A scan of 10 public sites ([`targets-live.txt`](targets-live.txt)) through the live demo on 12 Dec 2026, in a guest session:
 
-| Site | Key exchange (`selected_group`) | Verdict |
-|---|---|---|
-| google.com | `X25519MLKEM768` | Hybrid PQ — Partially Safe |
-| cloudflare.com | `X25519MLKEM768` | Hybrid PQ — Partially Safe |
-| wikipedia.org | `X25519MLKEM768` | Hybrid PQ — Partially Safe |
-| example.com | `X25519MLKEM768` | Hybrid PQ — Partially Safe |
-| github.com | `X25519` (classical only) | Quantum Vulnerable |
+```bash
+B=https://quantumsentry-demo.onrender.com
+T=$(curl -fsS -X POST $B/auth/demo | python3 -c 'import json,sys;print(json.load(sys.stdin)["token"])')
+curl -fsS -X POST $B/scan/bulk -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
+  -d "{\"targets\":$(python3 -c 'import json;print(json.dumps(open("targets-live.txt").read().split()))')}" >/dev/null
+curl -fsS $B/assets -H "Authorization: Bearer $T"      # per-site results below
+curl -fsS $B/cyber-rating -H "Authorization: Bearer $T" # "enterprise_score":560
+```
 
-Hybrid means X25519 and ML-KEM-768 combined, so an attacker has to break both. github.com uses classical X25519 alone, so recorded traffic could be decrypted later by a large quantum computer ("harvest now, decrypt later"). No site can get "Post-Quantum Safe" from this scanner (see [Known limitations](#known-limitations)).
+All 10 use TLS 1.3. They differ in the key exchange:
+
+| Site | Key exchange (`selected_group`) | Cipher suite | Tier | Score |
+|---|---|---|---|---|
+| google.com | `X25519MLKEM768` (hybrid) | `TLS_AES_128_GCM_SHA256` | Standard | 700 |
+| cloudflare.com | `X25519MLKEM768` (hybrid) | `TLS_AES_128_GCM_SHA256` | Standard | 700 |
+| microsoft.com | `X25519MLKEM768` (hybrid) | `TLS_AES_256_GCM_SHA384` | Standard | 700 |
+| apple.com | `X25519MLKEM768` (hybrid) | `TLS_AES_128_GCM_SHA256` | Standard | 700 |
+| wikipedia.org | `X25519MLKEM768` (hybrid) | `TLS_AES_128_GCM_SHA256` | Standard | 700 |
+| hdfcbank.com | `X25519MLKEM768` (hybrid) | `TLS_AES_128_GCM_SHA256` | Standard | 700 |
+| github.com | `X25519` (classical only) | `TLS_AES_128_GCM_SHA256` | Legacy | 350 |
+| onlinesbi.sbi | `secp384r1` (classical only) | `TLS_AES_128_GCM_SHA256` | Legacy | 350 |
+| icicibank.com | `secp384r1` (classical only) | `TLS_AES_256_GCM_SHA384` | Legacy | 350 |
+| india.gov.in | `secp384r1` (classical only) | `TLS_AES_128_GCM_SHA256` | Legacy | 350 |
+
+Overall score for the 10: **560 / 1000** (Standard), the average of the per-site scores.
+
+Hybrid means X25519 and ML-KEM-768 combined, so an attacker has to break both. The 4 classical sites use elliptic-curve key exchange alone, so recorded traffic could be decrypted later by a large quantum computer ("harvest now, decrypt later"). Of the three Indian banks, only HDFC already negotiates hybrid. An earlier 5-site scan on 11 Dec found the same result for google.com, cloudflare.com, wikipedia.org and github.com, and found `example.com` hybrid. No site can get "Post-Quantum Safe" from this scanner (see [Known limitations](#known-limitations)).
 
 ### Testing
 
