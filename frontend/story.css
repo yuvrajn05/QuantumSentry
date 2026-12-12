@@ -2,6 +2,8 @@
 /* critique: one idea per band, protocol values in mono, colour only for the four tiers; risk is that the hero result is empty until a visitor scans, so the console carries its own explanation. */
 /* waive 64: the chips hold host names, which this system always sets in mono as protocol values (see style.css header). */
 /* answered F15: one column gap (--gap) for every multi-column band. */
+/* ignore-value overused-font geist: the dashboard already uses Geist; the story page matches it on purpose. */
+/* ignore-value overused-font 'geist mono': same reason, protocol values in the dashboard are Geist Mono. */
 
 /* Tokens mirror frontend/style.css so the story page and the dashboard read as one product. */
 :root {
@@ -53,7 +55,7 @@ button, input { font: inherit; color: inherit; }
 h1, h2, h3 { font-weight: 500; color: var(--text); overflow-wrap: break-word; min-width: 0; text-wrap: balance; }
 h1 { font-size: clamp(40px, 5.2vw, 64px); line-height: 1.05; letter-spacing: -0.02em; }
 .section-head { font-size: clamp(30px, 3.4vw, 42px); line-height: 1.15; letter-spacing: -0.015em; max-width: 20ch; }
-h3 { font-size: 18px; line-height: 1.4; }
+h3 { font-size: 22px; line-height: 1.35; }
 .section-lede { color: var(--text-2); max-width: 60ch; margin-top: 16px; }
 .note { color: var(--text-3); font-size: 15px; margin-top: 20px; max-width: 70ch; }
 .note a { text-decoration: underline; text-underline-offset: 3px; }
