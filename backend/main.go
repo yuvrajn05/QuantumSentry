@@ -66,6 +66,9 @@ func main() {
 func setupRouter() *gin.Engine {
 	r := gin.Default()
 	r.Use(cors.Default())
+	// Browsers must revalidate (a cheap 304 via Last-Modified), so a deploy never
+	// leaves visitors running an old script.js against a new API.
+	r.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-cache"); c.Next() })
 
 	// ── Audit middleware ───────────────────────────────────────────────────
 	r.Use(func(c *gin.Context) {

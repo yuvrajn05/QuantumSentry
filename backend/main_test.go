@@ -120,3 +120,11 @@ func historyCount(t *testing.T, r http.Handler, adminToken string) int {
 	}
 	return len(resp.Scans)
 }
+
+func TestStaticFilesAreRevalidated(t *testing.T) {
+	w := httptest.NewRecorder()
+	setupRouter().ServeHTTP(w, httptest.NewRequest("GET", "/healthz", nil))
+	if got := w.Header().Get("Cache-Control"); got != "no-cache" {
+		t.Fatalf("Cache-Control = %q, want no-cache", got)
+	}
+}
