@@ -12,7 +12,7 @@ The demo opens on a scrolling page that explains the project around a live scan 
 
 Limits on the demo: port 443 only, public IP addresses only, 10 scans a minute. It runs on Render's free tier, so the first visit after a quiet spell takes about a minute while the service wakes up, and scan data resets whenever it restarts.
 
-![Home dashboard](Screenshots/01_Home_Dashboard_KPIs_QuickScan.png)
+![Story page with a live scan of cloudflare.com](Screenshots/01_Story_Live_Scan.png)
 
 ## Features
 
@@ -336,12 +336,16 @@ How the demo is set up:
 <details>
 <summary>Dashboard modules (click to expand)</summary>
 
+Taken from the live demo on 12 Dec 2026 in a guest session, after scanning 10 real sites through the dashboard.
+
 | | |
 |---|---|
-| ![Inventory](Screenshots/03_Asset_Inventory_Table.png) | ![Network map](Screenshots/08_Asset_Discovery_Network_Map.png) |
-| ![Key lengths and ciphers](Screenshots/09_CBOM_Analytics_KeyLength_CipherSuite.png) | ![KEM groups](Screenshots/11_CBOM_Analytics_KEM_Group_Distribution.png) |
-| ![PQC posture](Screenshots/12_Posture_of_PQC_Charts_Top.png) | ![Per-asset scores](Screenshots/16_Cyber_Rating_Per_Asset_Scores.png) |
-| ![Reporting](Screenshots/18_Reporting_Executive_Summary.png) | ![Audit log](Screenshots/22_Audit_Log_Viewer_CSV_Export.png) |
+| ![Home](Screenshots/03_Home_Dashboard.png) | ![Inventory](Screenshots/04_Asset_Inventory.png) |
+| ![Discovery: domains](Screenshots/05_Asset_Discovery_Domains.png) | ![Discovery: certificates](Screenshots/06_Asset_Discovery_Certificates.png) |
+| ![Network map](Screenshots/07_Asset_Discovery_Network_Map.png) | ![CBOM analytics](Screenshots/08_CBOM_Analytics.png) |
+| ![PQC posture](Screenshots/09_Posture_of_PQC.png) | ![Cyber rating](Screenshots/10_Cyber_Rating.png) |
+| ![Reporting](Screenshots/11_Reporting.png) | ![Audit log (admin)](Screenshots/22_Audit_Log_Viewer_CSV_Export.png) |
+| ![The whole story page](Screenshots/02_Story_Full_Page.png) | |
 
 </details>
 
