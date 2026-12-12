@@ -1,0 +1,627 @@
+<!--
+  QuantumSentry · index.html · single-page shell
+
+  All seven modules (Home, Inventory, Discovery, CBOM, Posture, Cyber Rating,
+  Reporting) live inside <main> and are toggled by script.js (navigate()).
+
+   ├─ #loginOverlay   sign-in screen (shown when there is no JWT)
+   ├─ #appShell       sidebar + header + pages (shown after sign-in)
+   ├─ #cbomModal      CBOM detail for one scan (inventory row)
+   └─ #auditModal     audit trail (admin and auditor only)
+
+  Icons are an inline SVG sprite (paths from Lucide, ISC licence), used as
+  <svg class="icon"><use href="#i-name"/></svg>.
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="color-scheme" content="dark" />
+  <title>QuantumSentry · Post-quantum readiness for TLS endpoints</title>
+  <meta name="description" content="Scans TLS endpoints and grades how ready each one is for post-quantum cryptography: CBOM, PQC posture and a 0–1000 rating." />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet" />
+
+  <!-- Chart.js: CBOM and posture charts. jsPDF: PDF reports. D3: network map. -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+
+<!-- Icon sprite -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 6h.01"/><path d="M6 18h.01"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></symbol>
+  <symbol id="i-gauge" viewBox="0 0 24 24"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></symbol>
+  <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+  <symbol id="i-network" viewBox="0 0 24 24"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></symbol>
+</svg>
+
+<!-- ═══════════════════════════════════════════════════════════════ SIGN-IN -->
+<div id="loginOverlay" class="login-overlay">
+  <div class="login-card">
+    <div class="login-brand">
+      <div class="wordmark">QuantumSentry</div>
+      <p class="login-lede">Scans TLS endpoints and grades how ready each one is for post-quantum cryptography</p>
+    </div>
+    <div class="login-form">
+      <label class="field-label" for="loginUser">Username</label>
+      <input id="loginUser" class="input" type="text" placeholder="Username" autocomplete="username" />
+      <label class="field-label" for="loginPass">Password</label>
+      <input id="loginPass" class="input" type="password" placeholder="Password" autocomplete="current-password" />
+      <div id="loginError" class="login-error hidden"></div>
+      <button id="loginBtn" class="btn btn-primary btn-block" onclick="doLogin()">Sign in</button>
+    </div>
+    <button type="button" class="demo-hint" onclick="fillDemoLogin()">
+      <span>Read-only demo account</span>
+      <span class="mono"><span class="keycap">demo</span> <span class="keycap">QuantumDemo2026</span></span>
+    </button>
+    <p class="login-context">Built for the PSB Cybersecurity Hackathon 2026 (PNB problem statement)</p>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════ APP SHELL -->
+<div id="appShell" class="app-shell hidden">
+
+  <aside class="sidebar">
+    <div class="sidebar-logo">
+      <div class="wordmark">QuantumSentry</div>
+      <div class="sidebar-tagline">PQC readiness</div>
+    </div>
+
+    <nav class="sidebar-nav">
+      <a class="nav-item active" id="nav-home" onclick="navigate('home')" href="#">
+        <svg class="icon"><use href="#i-home"/></svg><span>Home</span>
+      </a>
+      <a class="nav-item" id="nav-inventory" onclick="navigate('inventory')" href="#">
+        <svg class="icon"><use href="#i-server"/></svg><span>Asset inventory</span>
+      </a>
+      <a class="nav-item" id="nav-discovery" onclick="navigate('discovery')" href="#">
+        <svg class="icon"><use href="#i-search"/></svg><span>Asset discovery</span>
+      </a>
+      <a class="nav-item" id="nav-cbom" onclick="navigate('cbom')" href="#">
+        <svg class="icon"><use href="#i-layers"/></svg><span>CBOM</span>
+      </a>
+      <a class="nav-item" id="nav-posture" onclick="navigate('posture')" href="#">
+        <svg class="icon"><use href="#i-shield"/></svg><span>Posture of PQC</span>
+      </a>
+      <a class="nav-item" id="nav-rating" onclick="navigate('rating')" href="#">
+        <svg class="icon"><use href="#i-gauge"/></svg><span>Cyber rating</span>
+      </a>
+      <a class="nav-item" id="nav-reporting" onclick="navigate('reporting')" href="#">
+        <svg class="icon"><use href="#i-file"/></svg><span>Reporting</span>
+      </a>
+    </nav>
+
+    <div class="sidebar-footer">
+      <div class="sidebar-user" id="sidebarUser"></div>
+      <!-- Shown only to admin/auditor (the roles allowed to read GET /audit) -->
+      <button class="nav-item nav-button hidden" id="sidebarAudit" onclick="openAuditModal()">
+        <svg class="icon"><use href="#i-history"/></svg><span>Audit log</span>
+      </button>
+      <button class="nav-item nav-button" id="sidebarSignout" onclick="doLogout()">
+        <svg class="icon"><use href="#i-logout"/></svg><span>Sign out</span>
+      </button>
+    </div>
+  </aside>
+
+  <div class="main-wrap">
+    <header class="top-header">
+      <h1 class="header-title" id="headerTitle">Home</h1>
+      <div class="header-right">
+        <span class="header-user" id="headerUser"></span>
+        <span class="header-badge" id="headerRole"></span>
+      </div>
+    </header>
+
+    <main class="page-content">
+
+      <!-- ═════════════════════════════════════════════════════ HOME -->
+      <div id="page-home" class="page active">
+        <section class="card overview" id="homeKpiRow">
+          <div class="overview-score" onclick="navigate('rating')">
+            <div class="stat-label">Cyber score</div>
+            <div class="score-figure"><span id="kpiScore">—</span><span class="score-max">/1000</span></div>
+            <div class="score-tier" id="homeScoreTier"></div>
+          </div>
+          <div class="overview-scale" id="homeScoreScale"></div>
+          <div class="overview-stats">
+            <div class="stat" onclick="navigate('inventory')">
+              <div class="stat-label">Total assets</div>
+              <div class="stat-value" id="kpiTotal">—</div>
+            </div>
+            <div class="stat" onclick="navigate('posture')">
+              <div class="stat-label"><i class="dot elite"></i>PQC safe</div>
+              <div class="stat-value" id="kpiSafe">—</div>
+            </div>
+            <div class="stat" onclick="navigate('posture')">
+              <div class="stat-label"><i class="dot standard"></i>Hybrid PQ</div>
+              <div class="stat-value" id="kpiHybrid">—</div>
+            </div>
+            <div class="stat" onclick="navigate('posture')">
+              <div class="stat-label"><i class="dot legacy"></i>Vulnerable</div>
+              <div class="stat-value" id="kpiVuln">—</div>
+            </div>
+            <div class="stat" onclick="navigate('cbom')">
+              <div class="stat-label">TLS 1.3</div>
+              <div class="stat-value" id="kpiTLS13">—</div>
+            </div>
+          </div>
+        </section>
+
+        <div class="home-grid">
+          <div class="card scan-card">
+            <h3 class="card-title">Quick scan</h3>
+            <div class="scan-row">
+              <input id="homeTarget" class="input mono" type="text" placeholder="host:port, e.g. google.com:443" />
+              <button id="homeScanBtn" class="btn btn-primary" onclick="homeRunScan()">Scan</button>
+            </div>
+            <div id="homeScanStatus" class="scan-status hidden"></div>
+            <p class="card-note">Runs a live TLS handshake and records the protocol, cipher suite, key-exchange group and certificate</p>
+          </div>
+          <div class="card">
+            <h3 class="card-title">Posture of PQC</h3>
+            <div id="homePosture"></div>
+          </div>
+          <div class="card">
+            <h3 class="card-title">TLS versions</h3>
+            <div id="homeTLS" class="bar-list"></div>
+          </div>
+
+          <div class="card">
+            <h3 class="card-title">IP version breakdown</h3>
+            <div id="homeIPStats"></div>
+          </div>
+          <div class="card">
+            <h3 class="card-title">Certificate expiry</h3>
+            <div id="homeCertExpiry" class="expiry-list"></div>
+          </div>
+          <div class="card">
+            <h3 class="card-title">Nameserver records <span class="sample-tag">sample</span></h3>
+            <div class="table-wrap">
+              <table class="data-table ns-compact">
+                <thead><tr><th>Domain</th><th>Nameserver</th><th>Type</th></tr></thead>
+                <tbody id="homeNSBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card span3">
+            <h3 class="card-title">Geographic asset distribution <span class="sample-tag">sample + live</span></h3>
+            <div id="homeGeoMap" class="geo-map-wrap"></div>
+          </div>
+
+          <div class="card span3">
+            <h3 class="card-title">Recent scans</h3>
+            <div id="homeRecentScans" class="recent-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ═════════════════════════════════════════════ ASSET INVENTORY -->
+      <div id="page-inventory" class="page">
+        <div class="stat-row">
+          <div class="card stat"><div class="stat-label">Total scanned</div><div class="stat-value" id="invTotal">—</div></div>
+          <div class="card stat"><div class="stat-label"><i class="dot elite"></i>PQC safe</div><div class="stat-value" id="invSafe">—</div></div>
+          <div class="card stat"><div class="stat-label"><i class="dot standard"></i>Hybrid PQ</div><div class="stat-value" id="invHybrid">—</div></div>
+          <div class="card stat"><div class="stat-label"><i class="dot legacy"></i>Vulnerable</div><div class="stat-value" id="invVuln">—</div></div>
+          <div class="card stat"><div class="stat-label">Certificates expiring in 90 days</div><div class="stat-value" id="invExpiring">—</div></div>
+        </div>
+
+        <div class="card mb-4">
+          <div class="card-header-row">
+            <h3 class="card-title">Scan new asset</h3>
+            <button class="btn btn-secondary btn-sm" id="scanAllBtn" onclick="invScanAll()">
+              <svg class="icon"><use href="#i-refresh"/></svg>Re-scan all
+            </button>
+          </div>
+          <div class="scan-row">
+            <input id="invTarget" class="input mono" type="text" placeholder="host:port" />
+            <button class="btn btn-primary" onclick="invRunScan()"><svg class="icon"><use href="#i-plus"/></svg>Add and scan</button>
+            <label class="btn btn-secondary">
+              <svg class="icon"><use href="#i-upload"/></svg>Bulk CSV
+              <input type="file" id="invBulkFile" accept=".csv,.txt" hidden onchange="invBulkUpload(event)" />
+            </label>
+          </div>
+          <div id="invScanStatus" class="scan-status hidden"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header-row">
+            <h3 class="card-title">Assets</h3>
+            <input id="invSearch" class="input search-input" type="text" placeholder="Filter" oninput="invFilter()" />
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="invTable">
+              <thead>
+                <tr>
+                  <th>Asset</th><th>Last scanned</th><th>TLS</th>
+                  <th>Key exchange</th><th>PQC verdict</th><th>Risk</th><th class="col-action"></th>
+                </tr>
+              </thead>
+              <tbody id="invTableBody"><tr><td colspan="7" class="table-empty">Loading</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- ═════════════════════════════════════════════ ASSET DISCOVERY -->
+      <div id="page-discovery" class="page">
+        <div class="note">
+          <svg class="icon"><use href="#i-info"/></svg>
+          <span>The Domains, SSL, IP and Software tabs show a sample dataset of what passive DNS, certificate transparency logs and Shodan would return. The network map, and the Inventory, CBOM, Posture and Cyber rating pages, use live scan results.</span>
+        </div>
+        <div class="search-bar-wrap">
+          <input id="discSearch" class="input" type="text" placeholder="Search domain, URL or IoC" />
+          <button class="btn btn-secondary" onclick="discDoSearch()">Search</button>
+        </div>
+        <div class="tab-bar disc-tabs">
+          <button class="tab-btn active" id="disc-tab-domains"  onclick="discTab('domains')">Domains <span class="count">7</span></button>
+          <button class="tab-btn"        id="disc-tab-ssl"      onclick="discTab('ssl')">SSL <span class="count">3</span></button>
+          <button class="tab-btn"        id="disc-tab-ip"       onclick="discTab('ip')">IP and subnets <span class="count">6</span></button>
+          <button class="tab-btn"        id="disc-tab-software" onclick="discTab('software')">Software <span class="count">6</span></button>
+          <button class="tab-btn"        id="disc-tab-network"  onclick="discTab('network')">Network map</button>
+        </div>
+        <div id="disc-domains" class="disc-panel active">
+          <div class="filter-row">
+            <button class="filter-btn active" onclick="discFilter(this,'domains','new')">New <span class="count">5</span></button>
+            <button class="filter-btn" onclick="discFilter(this,'domains','fp')">False positive <span class="count">10</span></button>
+            <button class="filter-btn" onclick="discFilter(this,'domains','confirmed')">Confirmed <span class="count">2</span></button>
+            <button class="filter-btn" onclick="discFilter(this,'domains','all')">All <span class="count">20</span></button>
+          </div>
+          <div class="table-wrap"><table class="data-table"><thead><tr>
+            <th>Detected</th><th>Domain</th><th>Registered</th><th>Registrar</th><th>Company</th>
+          </tr></thead><tbody id="disc-domains-body"></tbody></table></div>
+        </div>
+        <div id="disc-ssl" class="disc-panel">
+          <div class="filter-row">
+            <button class="filter-btn active" onclick="discFilter(this,'ssl','new')">New <span class="count">3</span></button>
+            <button class="filter-btn" onclick="discFilter(this,'ssl','fp')">False or ignored <span class="count">9</span></button>
+            <button class="filter-btn" onclick="discFilter(this,'ssl','confirmed')">Confirmed</button>
+            <button class="filter-btn" onclick="discFilter(this,'ssl','all')">All <span class="count">15</span></button>
+          </div>
+          <div class="table-wrap"><table class="data-table"><thead><tr>
+            <th>Detected</th><th>SHA fingerprint</th><th>Valid from</th><th>Common name</th><th>Company</th><th>CA</th>
+          </tr></thead><tbody id="disc-ssl-body"></tbody></table></div>
+        </div>
+        <div id="disc-ip" class="disc-panel">
+          <div class="filter-row">
+            <button class="filter-btn active" onclick="discFilter(this,'ip','new')">New <span class="count">15</span></button>
+            <button class="filter-btn" onclick="discFilter(this,'ip','fp')">False or ignored <span class="count">10</span></button>
+            <button class="filter-btn" onclick="discFilter(this,'ip','confirmed')">Confirmed <span class="count">9</span></button>
+            <button class="filter-btn" onclick="discFilter(this,'ip','all')">All <span class="count">34</span></button>
+          </div>
+          <div class="table-wrap"><table class="data-table"><thead><tr>
+            <th>Detected</th><th>IP address</th><th>Ports</th><th>Subnet</th><th>ASN</th><th>Location</th><th>Company</th>
+          </tr></thead><tbody id="disc-ip-body"></tbody></table></div>
+        </div>
+        <div id="disc-software" class="disc-panel">
+          <div class="filter-row">
+            <button class="filter-btn active" onclick="discFilter(this,'software','new')">New <span class="count">10</span></button>
+            <button class="filter-btn" onclick="discFilter(this,'software','fp')">False or ignored <span class="count">6</span></button>
+            <button class="filter-btn" onclick="discFilter(this,'software','confirmed')">Confirmed <span class="count">36</span></button>
+            <button class="filter-btn" onclick="discFilter(this,'software','all')">All <span class="count">52</span></button>
+          </div>
+          <div class="table-wrap"><table class="data-table"><thead><tr>
+            <th>Detected</th><th>Product</th><th>Version</th><th>Type</th><th>Port</th><th>Host</th><th>Company</th>
+          </tr></thead><tbody id="disc-software-body"></tbody></table></div>
+        </div>
+        <div id="disc-network" class="disc-panel">
+          <div class="network-map-container">
+            <div class="network-legend">
+              <span class="nl-item"><i class="dot elite"></i>PQC safe</span>
+              <span class="nl-item"><i class="dot standard"></i>Hybrid PQ</span>
+              <span class="nl-item"><i class="dot legacy"></i>Vulnerable</span>
+              <span class="nl-item"><i class="dot neutral"></i>Domain or IP</span>
+            </div>
+            <div id="networkTooltip" class="network-tooltip hidden"></div>
+            <svg id="networkSVG" class="network-svg"></svg>
+          </div>
+        </div>
+      </div>
+
+      <!-- ═════════════════════════════════════════════════════ CBOM -->
+      <div id="page-cbom" class="page">
+        <div class="stat-row">
+          <div class="card stat"><div class="stat-label">Sites surveyed</div><div class="stat-value" id="cbomSurveyed">—</div></div>
+          <div class="card stat"><div class="stat-label">Active certificates</div><div class="stat-value" id="cbomCerts">—</div></div>
+          <div class="card stat"><div class="stat-label">Weak crypto (TLS below 1.3)</div><div class="stat-value" id="cbomWeak">—</div></div>
+          <div class="card stat"><div class="stat-label">Key-exchange groups</div><div class="stat-value" id="cbomKEMs">—</div></div>
+        </div>
+        <div class="chart-grid">
+          <div class="card">
+            <h3 class="card-title">Key length distribution</h3>
+            <div class="chart-box"><canvas id="cbomKeyChart"></canvas></div>
+          </div>
+          <div class="card">
+            <h3 class="card-title">Cipher suite usage</h3>
+            <div id="cbomCipherList" class="bar-list"></div>
+          </div>
+          <div class="card">
+            <h3 class="card-title">Top certificate authorities</h3>
+            <div class="chart-box"><canvas id="cbomCAChart"></canvas></div>
+          </div>
+          <div class="card">
+            <h3 class="card-title">Encryption protocols</h3>
+            <div class="chart-box"><canvas id="cbomTLSChart"></canvas></div>
+          </div>
+        </div>
+        <div class="card mt-4">
+          <h3 class="card-title">Key-exchange group distribution</h3>
+          <div id="cbomKEMList" class="bar-list"></div>
+        </div>
+      </div>
+
+      <!-- ═══════════════════════════════════════════════ POSTURE OF PQC -->
+      <div id="page-posture" class="page">
+        <div class="card posture-summary" id="postureHeaderBar">
+          <div class="stat"><div class="stat-label"><i class="dot elite"></i>Elite-PQC ready</div><div class="stat-value" id="posHeaderElite">—</div></div>
+          <div class="stat"><div class="stat-label"><i class="dot standard"></i>Standard</div><div class="stat-value" id="posHeaderStandard">—</div></div>
+          <div class="stat"><div class="stat-label"><i class="dot legacy"></i>Legacy</div><div class="stat-value" id="posHeaderLegacy">—</div></div>
+          <div class="stat"><div class="stat-label"><i class="dot critical"></i>Critical assets</div><div class="stat-value" id="posHeaderCritical">—</div></div>
+        </div>
+        <div class="posture-grid">
+          <div class="card">
+            <h3 class="card-title">Assets by tier</h3>
+            <div class="chart-box tall"><canvas id="posGradeChart"></canvas></div>
+          </div>
+          <div class="card">
+            <h3 class="card-title">Share of assets</h3>
+            <div id="posStatusShare"></div>
+            <h3 class="card-title mt-6">Risk overview</h3>
+            <div class="risk-matrix" id="riskMatrix"></div>
+            <div class="risk-legend">
+              <span><i class="dot elite"></i>PQC safe</span>
+              <span><i class="dot standard"></i>Hybrid PQ</span>
+              <span><i class="dot legacy"></i>Vulnerable</span>
+            </div>
+          </div>
+        </div>
+        <div class="card mt-4">
+          <h3 class="card-title">Asset PQC compliance</h3>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr>
+                <th>Asset</th><th>TLS</th><th>Key exchange</th>
+                <th>PQC verdict</th><th>Tier</th><th>Score</th><th>PQC support</th>
+              </tr></thead>
+              <tbody id="postureTableBody"><tr><td colspan="7" class="table-empty">Loading</td></tr></tbody>
+            </table>
+          </div>
+          <div class="recs-panel" id="postureRecs">
+            <h4>Recommendations</h4>
+            <ol>
+              <li><strong>Upgrade to TLS 1.3 with PQC.</strong> Remove TLS 1.0 and 1.1 support.</li>
+              <li><strong>Use ML-KEM for key exchange.</strong> Configure the X25519MLKEM768 hybrid group.</li>
+              <li><strong>Update cryptographic libraries.</strong> Move to PQC-capable OpenSSL or BoringSSL builds.</li>
+              <li><strong>Write a PQC migration plan.</strong> A phased roadmap following NIST PQC guidance.</li>
+            </ol>
+          </div>
+        </div>
+      </div>
+
+      <!-- ═════════════════════════════════════════════════ CYBER RATING -->
+      <div id="page-rating" class="page">
+        <section class="card rating-hero">
+          <div class="overview-score">
+            <div class="stat-label">Enterprise cyber rating</div>
+            <div class="score-figure large"><span id="ratingScore">—</span><span class="score-max">/1000</span></div>
+            <div class="score-tier" id="ratingTierBadge"></div>
+          </div>
+          <div class="overview-scale" id="ratingScoreScale"></div>
+        </section>
+        <div class="rating-grid">
+          <div class="card">
+            <h3 class="card-title">Tier thresholds</h3>
+            <table class="data-table tier-table">
+              <thead><tr><th>Tier</th><th class="num">Score</th></tr></thead>
+              <tbody>
+                <tr><td><i class="dot critical"></i>Critical</td><td class="num mono">0–199</td></tr>
+                <tr><td><i class="dot legacy"></i>Legacy</td><td class="num mono">200–399</td></tr>
+                <tr><td><i class="dot standard"></i>Standard</td><td class="num mono">400–799</td></tr>
+                <tr><td><i class="dot elite"></i>Elite-PQC</td><td class="num mono">800–1000</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="card">
+            <h3 class="card-title">Tier details</h3>
+            <table class="data-table tier-detail-table">
+              <thead><tr><th>Tier</th><th>Security level</th><th>Compliance criteria</th><th>Action</th></tr></thead>
+              <tbody>
+                <tr>
+                  <td><i class="dot elite"></i>Elite</td>
+                  <td>Modern best-practice crypto posture</td>
+                  <td>TLS 1.3 only; AES-GCM or ChaCha20; forward secrecy; certificate key above 2048-bit; no known vulnerabilities; HSTS</td>
+                  <td>Maintain configuration; monitor periodically</td>
+                </tr>
+                <tr>
+                  <td><i class="dot standard"></i>Standard</td>
+                  <td>Acceptable enterprise configuration</td>
+                  <td>TLS 1.2 supported, legacy allowed; key above 2048-bit; strong ciphers; forward secrecy optional</td>
+                  <td>Improve gradually; disable legacy protocols</td>
+                </tr>
+                <tr>
+                  <td><i class="dot legacy"></i>Legacy</td>
+                  <td>Weak but still operational</td>
+                  <td>TLS 1.0 or 1.1 enabled; weak ciphers (CBC, 3DES); no forward secrecy; key possibly 1024-bit</td>
+                  <td>Remediate; upgrade the TLS stack</td>
+                </tr>
+                <tr>
+                  <td><i class="dot critical"></i>Critical</td>
+                  <td>Insecure or exploitable</td>
+                  <td>SSL v2 or v3; key below 1024-bit; ciphers below 112-bit; known vulnerabilities</td>
+                  <td>Act now: block or isolate the service</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card mt-4">
+          <h3 class="card-title">Per-asset scores</h3>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th class="num">#</th><th>Asset</th><th>Score</th><th>Tier</th></tr></thead>
+              <tbody id="ratingTableBody"><tr><td colspan="4" class="table-empty">Loading</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- ═════════════════════════════════════════════════════ REPORTING -->
+      <div id="page-reporting" class="page">
+        <div class="report-type-row">
+          <button class="card report-type-card" data-report="exec" onclick="showReportPanel('exec')">
+            <svg class="icon"><use href="#i-chart"/></svg>
+            <span class="report-type-label">Executive summary</span>
+            <span class="report-type-desc">A two-page PDF of the overall PQC posture</span>
+          </button>
+          <button class="card report-type-card" data-report="scheduled" onclick="showReportPanel('scheduled')">
+            <svg class="icon"><use href="#i-calendar"/></svg>
+            <span class="report-type-label">Scheduled reports</span>
+            <span class="report-type-desc">Recurring reports by email or to a folder</span>
+          </button>
+          <button class="card report-type-card" data-report="ondemand" onclick="showReportPanel('ondemand')">
+            <svg class="icon"><use href="#i-download"/></svg>
+            <span class="report-type-label">On-demand report</span>
+            <span class="report-type-desc">Generate one report now, as PDF or JSON</span>
+          </button>
+        </div>
+
+        <div id="report-exec" class="report-panel hidden">
+          <div class="card">
+            <h3 class="card-title">Executive summary</h3>
+            <p class="report-desc">A high-level PDF of the organisation's PQC posture, for board-level presentation.</p>
+            <button class="btn btn-primary" onclick="generateExecReport()"><svg class="icon"><use href="#i-download"/></svg>Generate PDF</button>
+            <div id="execReportStatus" class="scan-status hidden"></div>
+          </div>
+        </div>
+
+        <div id="report-scheduled" class="report-panel hidden">
+          <div class="card">
+            <div class="sched-header">
+              <h3 class="card-title">Scheduled reports</h3>
+              <label class="toggle-label"><input type="checkbox" id="schedEnabled" checked /><span class="toggle-slider"></span>Schedule on</label>
+            </div>
+            <div class="sched-grid">
+              <div class="sched-col">
+                <label class="field-label">Report type</label>
+                <select class="input" id="schedType">
+                  <option>Executive summary</option>
+                  <option>CBOM</option>
+                  <option>Posture of PQC</option>
+                  <option>Cyber rating</option>
+                </select>
+                <label class="field-label">Frequency</label>
+                <select class="input" id="schedFreq">
+                  <option>Weekly</option><option>Monthly</option><option>Daily</option>
+                </select>
+                <label class="field-label">Assets</label>
+                <select class="input"><option>All assets</option></select>
+                <label class="field-label">Sections</label>
+                <div class="checkbox-row">
+                  <label><input type="checkbox" checked /> Discovery</label>
+                  <label><input type="checkbox" checked /> Inventory</label>
+                  <label><input type="checkbox" checked /> CBOM</label>
+                  <label><input type="checkbox" checked /> PQC posture</label>
+                  <label><input type="checkbox" checked /> Cyber rating</label>
+                </div>
+              </div>
+              <div class="sched-col">
+                <label class="field-label" for="schedDate">Date</label>
+                <input class="input" type="date" id="schedDate" />
+                <label class="field-label" for="schedTime">Time <span class="muted">Asia/Kolkata</span></label>
+                <input class="input" type="time" id="schedTime" value="09:00" />
+                <label class="field-label">Delivery</label>
+                <label class="check-line"><input type="checkbox" checked /> Email <input class="input input-sm" type="text" placeholder="executives@org.com" /></label>
+                <label class="check-line"><input type="checkbox" checked /> Save to <code>/Reports/Quarterly/</code></label>
+                <label class="check-line"><input type="checkbox" /> Download link</label>
+                <button class="btn btn-primary mt-3" onclick="alert('Schedule saved (demo only: nothing is sent).')">Save schedule</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="report-ondemand" class="report-panel hidden">
+          <div class="card">
+            <h3 class="card-title">On-demand report</h3>
+            <div class="sched-grid">
+              <div class="sched-col">
+                <label class="field-label">Report type</label>
+                <select class="input" id="ondemandType">
+                  <option value="executive">Executive summary</option>
+                  <option value="cbom">CBOM</option>
+                  <option value="posture">Posture of PQC</option>
+                  <option value="rating">Cyber rating</option>
+                </select>
+                <label class="field-label">File format</label>
+                <select class="input"><option>PDF</option><option>JSON</option></select>
+                <label class="check-line"><input type="checkbox" checked /> Include charts</label>
+                <label class="check-line"><input type="checkbox" /> Password protect</label>
+              </div>
+              <div class="sched-col">
+                <label class="field-label">Delivery</label>
+                <label class="check-line"><input type="checkbox" checked id="ondemandEmail" /> Send by email</label>
+                <input class="input" type="text" placeholder="Email addresses" />
+                <label class="check-line"><input type="checkbox" checked /> Save to <code>/Reports/OnDemand/</code></label>
+                <label class="check-line"><input type="checkbox" /> Download link</label>
+                <label class="check-line"><input type="checkbox" /> Slack notification</label>
+                <button class="btn btn-primary mt-3" onclick="generateOnDemandReport()"><svg class="icon"><use href="#i-download"/></svg>Generate report</button>
+              </div>
+            </div>
+            <div id="ondemandStatus" class="scan-status hidden"></div>
+          </div>
+        </div>
+      </div>
+
+    </main>
+  </div>
+</div>
+
+<!-- ═════════════════════════════════════════ CBOM DETAIL (inventory row) -->
+<div id="cbomModal" class="modal-overlay hidden" onclick="closeCBOMModal(event)">
+  <div class="modal-box large" onclick="event.stopPropagation()">
+    <div class="modal-header">
+      <h3 id="cbomModalTitle" class="mono">CBOM detail</h3>
+      <button class="icon-btn" onclick="closeCBOMModal()" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button>
+    </div>
+    <div id="cbomModalBody" class="modal-body"></div>
+  </div>
+</div>
+
+<!-- ═════════════════════════════════════════ AUDIT LOG (admin / auditor) -->
+<div id="auditModal" class="modal-overlay hidden" onclick="closeAuditModal(event)">
+  <div class="modal-box large" onclick="event.stopPropagation()">
+    <div class="modal-header">
+      <h3>Audit trail <span class="audit-count mono" id="auditCount"></span></h3>
+      <div class="audit-actions">
+        <button class="btn btn-secondary btn-sm" id="auditCsvBtn" onclick="downloadAuditCSV()" disabled><svg class="icon"><use href="#i-download"/></svg>Export CSV</button>
+        <button class="icon-btn" onclick="closeAuditModal()" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button>
+      </div>
+    </div>
+    <div id="auditModalBody" class="modal-body"></div>
+  </div>
+</div>
+
+<script src="/script.js"></script>
+</body>
+</html>

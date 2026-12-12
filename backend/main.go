@@ -99,9 +99,12 @@ func setupRouter() *gin.Engine {
 	if frontendDir == "" {
 		frontendDir = "../frontend"
 	}
-	r.GET("/", func(c *gin.Context) { c.File(filepath.Join(frontendDir, "index.html")) })
-	r.GET("/script.js", func(c *gin.Context) { c.File(filepath.Join(frontendDir, "script.js")) })
-	r.GET("/style.css", func(c *gin.Context) { c.File(filepath.Join(frontendDir, "style.css")) })
+	// "/" is the story page that explains the project; "/app" is the dashboard.
+	r.StaticFile("/", filepath.Join(frontendDir, "index.html"))
+	r.StaticFile("/app", filepath.Join(frontendDir, "app.html"))
+	for _, f := range []string{"script.js", "style.css", "story.js", "story.css"} {
+		r.StaticFile("/"+f, filepath.Join(frontendDir, f))
+	}
 
 	// ── Health check (public) ──────────────────────────────────────────────
 	// Used by Docker HEALTHCHECK and Kubernetes probes: 200 if the server is
