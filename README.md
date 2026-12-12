@@ -6,9 +6,11 @@ A TLS and post-quantum-cryptography (PQC) readiness scanner, built for the **PSB
 
 Give it a `host:port`. It performs a real TLS handshake, captures the handshake packets, and records the protocol version, cipher suite, key-exchange group and certificate details. From that it builds a CERT-In-aligned **CBOM** (Cryptographic Bill of Materials), decides whether the endpoint is quantum-safe, hybrid or vulnerable, gives it a 0–1000 score, and shows the whole estate in a 7-module dashboard.
 
-**Live demo:** https://quantumsentry-demo.onrender.com (user `demo`, password `QuantumDemo2026`)
+**Live demo:** https://quantumsentry-demo.onrender.com (no sign-up)
 
-The demo account is read-only (`viewer` role). It can scan a short allowlist of public sites, up to 10 scans a minute. It runs on Render's free tier, so the first visit after a quiet spell takes about a minute while the service wakes up, and scan data resets whenever it restarts.
+The demo opens on a scrolling page that explains the project around a live scan box: the quantum threat, how sites are graded, how the system is built, then the dashboard. Type any public site and it runs a real handshake. **Open the dashboard** gives you a guest session (`viewer` role) that starts empty and sees only the scans you run; scan up to 20 sites at once, or load an example set (global tech, Indian banks, government sites).
+
+Limits on the demo: port 443 only, public IP addresses only, 10 scans a minute. It runs on Render's free tier, so the first visit after a quiet spell takes about a minute while the service wakes up, and scan data resets whenever it restarts.
 
 ![Home dashboard](Screenshots/01_Home_Dashboard_KPIs_QuickScan.png)
 
@@ -19,7 +21,8 @@ The demo account is read-only (`viewer` role). It can scan a short allowlist of 
 - SQLite scan history, and an audit trail of every login, scan, history and audit request. Admins and auditors can view it in the dashboard and export it as CSV.
 - Bulk scans: up to 20 targets per request, deduplicated, at most 3 running at a time (a bounded goroutine pool).
 - Verdicts, risk tiers and a 0–1000 score per endpoint, plus an enterprise-wide rating.
-- Hardening for public deployments: scan allowlist, per-user rate limit (token bucket), and a seeded read-only demo account. All optional, set with environment variables.
+- Asset discovery at scan time: A/AAAA, NS and MX records (walking up to the zone apex) and the `Server` / `X-Powered-By` headers, read from the same IP the scanner connected to.
+- Hardening for public deployments, all optional and set with environment variables: a public-IP-only mode that refuses private, loopback and cloud-metadata addresses and pins the resolved IP (no DNS rebinding), a cap of 4 scanner processes server-wide, a per-user rate limit (token bucket), a scan allowlist, and one-click guest sessions that each see only their own scans.
 
 **Scanner (Go, gopacket)**
 - Dials the target with `crypto/tls` and captures the handshake with libpcap (Linux) or Npcap (Windows).
@@ -28,8 +31,9 @@ The demo account is read-only (`viewer` role). It can scan a short allowlist of 
 - Falls back to TLS-only scanning, with a warning, when it can't capture packets.
 
 **Dashboard (vanilla JS, Chart.js, D3.js)**
-- 7 modules: Home, Asset Inventory, Asset Discovery, CBOM analytics, PQC Posture, Cyber Rating, Reporting.
-- Certificate-expiry tracking, risk tiers, a D3 network map, and PDF and JSON export of CBOMs and reports.
+- A story page at `/` that explains the project around a live scan, and the dashboard at `/app`.
+- 7 modules: Home, Asset Inventory, Asset Discovery, CBOM analytics, PQC Posture, Cyber Rating, Reporting. Every panel is built from scans; nothing is pre-filled.
+- Certificate-expiry tracking, risk tiers, a D3 network map (zone, hosts, IPs, nameservers), search on the inventory and discovery tables, and PDF, JSON and CSV export.
 
 ## Architecture
 
@@ -38,7 +42,7 @@ flowchart LR
     U[Browser<br/>dashboard] -- "HTTPS + JWT" --> API
 
     subgraph Container["Docker container (non-root)"]
-        API["Go / Gin API<br/>auth · RBAC · audit<br/>rate limit · allowlist"]
+        API["Go / Gin API<br/>auth · RBAC · audit<br/>rate limit · SSRF guard"]
         SC["scanner binary<br/>crypto/tls + gopacket"]
         DB[("SQLite<br/>scans · audit_log · users")]
         API -- "exec per scan<br/>(20 s timeout)" --> SC
@@ -63,13 +67,15 @@ sequenceDiagram
     participant S as Scanner
     participant T as Target
     B->>A: GET /scan?target=example.com:443 (Bearer JWT)
-    A->>A: check role, validate target, allowlist, rate limit
-    A->>S: exec scanner -- example.com:443
+    A->>A: check role, validate target, rate limit
+    A->>A: resolve host, refuse non-public IPs (public-only mode)
+    A->>S: exec scanner --connect <ip> -- example.com:443
     S->>S: start packet capture (BPF filter on the target)
     S->>T: TLS handshake
     T-->>S: ServerHello, certificates
     S->>S: parse captured ClientHello, build CBOM
     S-->>A: CBOM JSON (exit 0)
+    A->>T: DNS records + HEAD / on the same IP (discovery)
     A->>A: verdict + score, save to SQLite, write audit row
     A-->>B: CBOM JSON
 ```
@@ -95,10 +101,10 @@ QS_USER=admin QS_PASSWORD=… scripts/bench.sh http://127.0.0.1:18090 targets-lo
 
 Capture costs about 0.44 s per scan. The scanner waits 200 ms for the capture to start, then up to 500 ms after the handshake to catch the ClientHello. With at most 3 scans running at a time, 20 targets take 7 rounds × ~0.44 s ≈ 3.1 s, which matches the measurement.
 
-**5 real public sites through the live demo** (TLS-only, Render's Singapore region, measured from this project's cloud development environment), 5 runs, 35 s apart to stay under the rate limit:
+**5 real public sites through the live demo** (TLS-only, Render's Singapore region, measured on 11 Dec 2026 from this project's cloud development environment, with the read-only account the demo had then), 5 runs, 35 s apart to stay under the rate limit:
 
 ```bash
-QS_USER=demo QS_PASSWORD=QuantumDemo2026 scripts/bench.sh https://quantumsentry-demo.onrender.com targets-demo.txt 5
+scripts/bench.sh https://quantumsentry-demo.onrender.com targets-demo.txt 5
 ```
 
 | min | median | max | Succeeded |
@@ -109,7 +115,7 @@ A plain `GET /healthz` from the same client took 0.40–0.67 s, so roughly half 
 
 ### What the live scans found
 
-A scan of the 5 public sites in the demo allowlist ([`targets-demo.txt`](targets-demo.txt)) on 11 Dec 2026 (an earlier scan on 10 Dec also found 4 of 5 hybrid). All 5 use TLS 1.3 with `TLS_AES_128_GCM_SHA256`; they differ in the key exchange:
+A scan of 5 public sites ([`targets-demo.txt`](targets-demo.txt)) on 11 Dec 2026 (an earlier scan on 10 Dec also found 4 of 5 hybrid). All 5 use TLS 1.3 with `TLS_AES_128_GCM_SHA256`; they differ in the key exchange:
 
 | Site | Key exchange (`selected_group`) | Verdict |
 |---|---|---|
@@ -228,6 +234,8 @@ All settings come from environment variables. See [`.env.example`](.env.example)
 | `PORT` | Listen port. Default `8080`. |
 | `QS_SCAN_ALLOWLIST` | Comma-separated `host:port` list. When set, only these targets can be scanned. |
 | `QS_SCAN_RATE_PER_MIN` | Scans allowed per user per minute (a bulk scan counts one per target). Unset: no limit. |
+| `QS_SCAN_PUBLIC_ONLY` | `true`: any host can be scanned, but only on port 443 and only if it resolves to a public IP. The scanner is told which IP to connect to, so DNS can't change between the check and the scan. |
+| `QS_DEMO_SESSIONS` | `true`: `POST /auth/demo` returns a guest token (`viewer` role, 24 h). Each guest sees only its own scans. At most 30 new guests a minute. |
 | `QS_DEMO_PASSWORD` | Seeds a `demo` account with the `viewer` role. |
 | `QS_DEMO_SEED_SCANS` | `true`: scan every allowlisted target once at startup, so the dashboard has data. |
 
@@ -237,19 +245,23 @@ All settings come from environment variables. See [`.env.example`](.env.example)
 |---|---|---|---|---|
 | `admin` | ✓ | ✓ | ✓ | ✓ |
 | `auditor` | | ✓ | ✓ | ✓ |
-| `viewer` | ✓ | ✓ (latest result per asset) | | |
+| `viewer` | ✓ | ✓ (latest result per asset, with its full CBOM) | | |
+| guest (`demo-…`, a viewer) | ✓ | ✓ (own scans only) | | |
 
 ### API
 
 | Method and path | Roles | Purpose |
 |---|---|---|
 | `POST /auth/login` | public | Username and password → JWT (24 h) |
+| `POST /auth/demo` | public, when `QS_DEMO_SESSIONS=true` | A new guest session → JWT (24 h) |
 | `GET /auth/me` | any signed-in user | Current username and role |
 | `GET /healthz` | public | Health check (database ping) |
 | `GET /scan?target=host:port` | admin, viewer | Scan one endpoint, return its CBOM |
 | `POST /scan/bulk` | admin, viewer | `{"targets":[...]}`, up to 20 |
 | `GET /history`, `GET /history/:id` | admin, auditor | Scan list, one full CBOM |
 | `GET /audit` | admin, auditor | Latest 200 audit entries |
+| `GET /assets` | all roles | Latest result per host: TLS, certificate, DNS records, server software |
+| `GET /cbom/:id` | all roles | One full CBOM (guests: only their own) |
 | `GET /stats`, `/posture`, `/cbom/summary`, `/cyber-rating` | all roles | Dashboard aggregates |
 
 ### Score tiers
@@ -268,7 +280,8 @@ One threshold table in `backend/aggregate.go` drives both the PQC Posture and Cy
 - **Secrets:** there are no default passwords or keys in the code. Accounts and the JWT key come from environment variables, and `.env` is git-ignored.
 - **Command execution:** scan targets are validated (`host:port`, port 1–65535, no leading `-`, no spaces or slashes). They are passed to the scanner after `--` as a separate argument, never through a shell.
 - **Least privilege:** a non-root container, and the raw-socket capability only on the scanner binary.
-- **Public demo:** an allowlist stops the demo being used to probe arbitrary hosts, and a per-user rate limit caps load.
+- **Public demo (SSRF):** the demo scans any site, so it must not become a way to reach the server's own network. In public-only mode the API resolves the host first, refuses loopback, private, link-local (including the `169.254.169.254` cloud-metadata address), CGNAT, documentation and other non-public ranges, and passes the checked IP to the scanner with `--connect`. SNI and certificate checks still use the hostname. Only port 443 is allowed, at most 4 scanner processes run at once, and each user is rate limited.
+- **Guest isolation:** guest tokens carry a random `demo-…` username, and every read (history, aggregates, `/assets`, `/cbom/:id`) is filtered to that owner.
 - **Audit log display:** audit entries are HTML-escaped (targets come from user input). CSV export neutralises spreadsheet formulas (`=`, `+`, `-`, `@`).
 - **Dependencies:** `govulncheck` runs in CI. It has already caught vulnerable versions of Go itself and of `golang.org/x/net`, both upgraded.
 
@@ -286,6 +299,8 @@ docker compose build && scripts/smoke-test.sh quantumsentry:latest
   - JWT and login, and the auth middleware.
   - The role matrix for every protected route.
   - Target validation, the allowlist and the rate limit.
+  - The public-IP check (private, loopback, metadata and IPv6 ranges), that the checked IP reaches the scanner, and that guests see only their own scans and CBOMs.
+  - Discovery: the walk up to the zone apex, and that the `Server` header is read from the given IP (against a local TLS server, no internet needed).
   - That only real scanner output is stored. A fake scanner binary stands in for the real one, so the tests need no network.
   - Bulk-scan limits, verdict and tier logic, audit-log naming.
   - A 50-writer / 50-reader SQLite concurrency test.
@@ -301,20 +316,19 @@ docker compose build && scripts/smoke-test.sh quantumsentry:latest
 
 [`render.yaml`](render.yaml) describes the demo as a Render Blueprint. To deploy it:
 1. In Render, choose **New > Blueprint** and pick this repository.
-2. Enter a password for the `demo` account when asked.
 
 Render builds the Dockerfile and generates the JWT secret.
 
 How the demo is set up:
-- **Locked down:** a `demo` account with the read-only `viewer` role, a short scan allowlist, and a rate limit.
+- **Open but guarded:** guest sessions (`QS_DEMO_SESSIONS`), any public site on port 443 (`QS_SCAN_PUBLIC_ONLY`), 10 scans a minute per guest, and new guests rate limited.
 - **TLS-only scanning:** free Render instances may not grant the raw-socket capability. So the demo uses `/app/scanner-nocap` (the same scanner without its file capability) with TLS-only scanning.
-- **Re-seeded at startup:** free instances sleep when idle and have no persistent disk, so the demo scans its allowlist again every time it starts.
+- **Nothing stored long-term:** free instances sleep when idle and have no persistent disk, so scans vanish on restart. Each guest starts empty anyway.
 
 ## Known limitations
 
 - A live scan can't return "Post-Quantum Safe". That verdict needs a pure ML-KEM group (`MLKEM768` etc.), but the scanner uses Go's `crypto/tls`, which only offers hybrid groups such as `X25519MLKEM768`. Hybrid PQ is the best result a scan can return.
 - `supported_groups` is what the scanner itself offered in its ClientHello, captured on the wire. It isn't the server's list. The server's choice is `selected_group`.
-- Asset Discovery (domains, subnets, software) and the Home page's Nameserver Records panel show mock data from the hackathon prototype. The scan, inventory, CBOM, posture and rating pages use real scan results.
+- Discovery only knows what one scan can see: the host's own DNS records, the leaf certificate and the HTTP headers. It does not enumerate subdomains.
 - Without Docker, start the backend from `backend/` (or set `QS_FRONTEND_DIR` and `QS_DB_PATH`).
 
 ## Screenshots
