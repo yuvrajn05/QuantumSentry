@@ -124,12 +124,15 @@ func runMigrations() {
 	}
 
 	// owner: the demo session that ran the scan ("" for regular accounts).
-	// Added after the first release, so older databases get the column here.
-	var hasOwner int
-	_ = DB.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('scans') WHERE name = 'owner'`).Scan(&hasOwner)
-	if hasOwner == 0 {
-		if _, err := DB.Exec(`ALTER TABLE scans ADD COLUMN owner TEXT NOT NULL DEFAULT ''`); err != nil {
-			log.Fatal("Migration failed:", err)
+	// discovery_json: DNS and HTTP facts collected after the scan (discovery.go).
+	// Both were added after the first release, so older databases get them here.
+	for _, col := range []string{"owner", "discovery_json"} {
+		var n int
+		_ = DB.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('scans') WHERE name = ?`, col).Scan(&n)
+		if n == 0 {
+			if _, err := DB.Exec(`ALTER TABLE scans ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+				log.Fatal("Migration failed:", err)
+			}
 		}
 	}
 }
@@ -147,6 +150,7 @@ type ScanRecord struct {
 	SelectedGroup string `json:"selected_group"`
 	CBOMJson      string `json:"cbom_json,omitempty"` // omitted in list views
 	Owner         string `json:"-"`                   // demo session that ran it, or ""
+	DiscoveryJSON string `json:"-"`                   // Discovery as JSON, or ""
 }
 
 // SaveScan persists a completed scan result.
@@ -154,12 +158,12 @@ type ScanRecord struct {
 func SaveScan(r ScanRecord) error {
 	_, err := DB.Exec(`
 		INSERT OR REPLACE INTO scans
-			(id, timestamp, target, verdict, verdict_label, tls_version, selected_group, cbom_json, owner)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(id, timestamp, target, verdict, verdict_label, tls_version, selected_group, cbom_json, owner, discovery_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.Timestamp, r.Target,
 		r.Verdict, r.VerdictLabel,
 		r.TLSVersion, r.SelectedGroup,
-		r.CBOMJson, r.Owner,
+		r.CBOMJson, r.Owner, r.DiscoveryJSON,
 	)
 	return err
 }
@@ -262,6 +266,36 @@ func GetAuditLog(limit int) ([]AuditRecord, error) {
 			return nil, err
 		}
 		records = append(records, r)
+	}
+	return records, rows.Err()
+}
+
+// GetLatestScans returns the newest scan of each target, with its CBOM and
+// discovery JSON, newest first. owner works as in GetHistory.
+func GetLatestScans(owner string, limit int) ([]ScanRecord, error) {
+	rows, err := DB.Query(`
+		SELECT id, timestamp, target, verdict, verdict_label, tls_version, selected_group, cbom_json, discovery_json
+		FROM scans
+		WHERE ? = '' OR owner = ?
+		ORDER BY timestamp DESC
+		LIMIT ?`, owner, owner, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	seen := map[string]bool{}
+	var records []ScanRecord
+	for rows.Next() {
+		var r ScanRecord
+		if err := rows.Scan(&r.ID, &r.Timestamp, &r.Target, &r.Verdict, &r.VerdictLabel,
+			&r.TLSVersion, &r.SelectedGroup, &r.CBOMJson, &r.DiscoveryJSON); err != nil {
+			return nil, err
+		}
+		if !seen[r.Target] {
+			seen[r.Target] = true
+			records = append(records, r)
+		}
 	}
 	return records, rows.Err()
 }

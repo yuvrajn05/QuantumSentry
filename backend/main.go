@@ -278,6 +278,10 @@ func setupRouter() *gin.Engine {
 		// Returns high-level KPI counters for the Home dashboard.
 		protected.GET("/stats", RequireRole("admin", "auditor", "viewer"), handleStats)
 
+		// ── GET /assets ─────────────────────────────────────────────────────
+		// Newest scan per target with certificate and DNS/HTTP discovery.
+		protected.GET("/assets", RequireRole("admin", "auditor", "viewer"), handleAssets)
+
 		// ── GET /cbom/summary ───────────────────────────────────────────────
 		// Returns aggregated cipher, key-length, CA, and TLS version data.
 		protected.GET("/cbom/summary", RequireRole("admin", "auditor", "viewer"), handleCBOMSummary)
@@ -389,6 +393,9 @@ type cbomMeta struct {
 	ScanID    string `json:"scan_id"`
 	Timestamp string `json:"timestamp"`
 	Assets    []struct {
+		Network struct {
+			DestinationIP string `json:"destination_ip"`
+		} `json:"network"`
 		Protocols []struct {
 			Version       string `json:"version"`
 			SelectedGroup string `json:"selected_group"`
@@ -403,16 +410,29 @@ func persistScan(target string, cbomBytes []byte, owner string) {
 		return
 	}
 	verdict, label := verdictFromMeta(meta)
+	tlsVersion, group := meta.firstProtocol()
+	var discoveryJSON string
+	if host, port, err := net.SplitHostPort(target); err == nil {
+		// Use the IP the scanner actually connected to.
+		ip := ""
+		if len(meta.Assets) > 0 {
+			ip = meta.Assets[0].Network.DestinationIP
+		}
+		if b, err := json.Marshal(discover(host, ip, port)); err == nil {
+			discoveryJSON = string(b)
+		}
+	}
 	_ = SaveScan(ScanRecord{
 		ID:            meta.ScanID,
 		Timestamp:     meta.Timestamp,
 		Target:        target,
 		Verdict:       verdict,
 		VerdictLabel:  label,
-		TLSVersion:    safeGet(meta.Assets, 0),
-		SelectedGroup: safeGetGroup(meta.Assets, 0),
+		TLSVersion:    tlsVersion,
+		SelectedGroup: group,
 		CBOMJson:      string(cbomBytes),
 		Owner:         owner,
+		DiscoveryJSON: discoveryJSON,
 	})
 }
 
@@ -437,30 +457,12 @@ func verdictFromMeta(meta cbomMeta) (string, string) {
 	return "vuln", "Quantum Vulnerable"
 }
 
-// safeGet returns the TLS version from the first protocol of the nth asset.
-// Returns an empty string if the index is out of bounds.
-func safeGet(assets []struct {
-	Protocols []struct {
-		Version       string `json:"version"`
-		SelectedGroup string `json:"selected_group"`
-	} `json:"protocols"`
-}, idx int) string {
-	if len(assets) > idx && len(assets[idx].Protocols) > 0 {
-		return assets[idx].Protocols[0].Version
+// firstProtocol returns the TLS version and key-exchange group of the first
+// asset's first protocol, or empty strings if the CBOM has none.
+func (m cbomMeta) firstProtocol() (version, group string) {
+	if len(m.Assets) > 0 && len(m.Assets[0].Protocols) > 0 {
+		p := m.Assets[0].Protocols[0]
+		return p.Version, p.SelectedGroup
 	}
-	return ""
-}
-
-// safeGetGroup returns the selected KEM group from the first protocol of the nth asset.
-// Returns an empty string if the index is out of bounds.
-func safeGetGroup(assets []struct {
-	Protocols []struct {
-		Version       string `json:"version"`
-		SelectedGroup string `json:"selected_group"`
-	} `json:"protocols"`
-}, idx int) string {
-	if len(assets) > idx && len(assets[idx].Protocols) > 0 {
-		return assets[idx].Protocols[0].SelectedGroup
-	}
-	return ""
+	return "", ""
 }

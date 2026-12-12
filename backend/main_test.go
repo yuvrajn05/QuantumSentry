@@ -46,6 +46,7 @@ func TestMain(m *testing.M) {
 	os.Setenv("QS_VIEWER_PASSWORD", viewerPW)
 	os.Setenv("QS_DEMO_PASSWORD", demoPW)
 
+	resolver = fakeResolver{} // tests never touch real DNS
 	gin.SetMode(gin.TestMode)
 	InitDB()
 	initUsersTable()
