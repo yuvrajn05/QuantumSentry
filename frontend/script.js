@@ -1051,14 +1051,18 @@ function initNetworkMap(assets) {
     const host = shortHost(a.target), d = a.discovery || {};
     add('h:' + host, host, 'host', TIER[tierKey(a.tier)], `${host}: ${a.tier}, ${a.kem_group || 'no group'}, score ${a.score}`);
     if (d.zone) {
-      add('z:' + d.zone, d.zone, 'zone', TIER.neutral, `Zone ${d.zone}`);
-      links.push({ source: 'z:' + d.zone, target: 'h:' + host });
+      // A host that is its own zone (google.com) is one node, not two.
+      const zid = d.zone === host ? 'h:' + host : 'z:' + d.zone;
+      if (zid !== 'h:' + host) {
+        add(zid, d.zone, 'zone', TIER.neutral, `Zone ${d.zone}`);
+        links.push({ source: zid, target: 'h:' + host });
+      }
       for (const ns of d.nameservers || []) {
-        add('n:' + ns, ns, 'ns', TIER.neutral, `Nameserver for ${d.zone}`);
-        links.push({ source: 'z:' + d.zone, target: 'n:' + ns });
+        add('n:' + ns, ns, 'ns', TIER.neutral, `${ns}: nameserver for ${d.zone}`);
+        links.push({ source: zid, target: 'n:' + ns });
       }
     }
-    for (const ip of [...(d.ipv4 || []), ...(d.ipv6 || [])].slice(0, 4)) {
+    for (const ip of [...(d.ipv4 || []), ...(d.ipv6 || [])].slice(0, 2)) {
       add('i:' + ip, ip, 'ip', TIER.neutral, `${ip} (DNS record for ${host})`);
       links.push({ source: 'h:' + host, target: 'i:' + ip });
     }
@@ -1069,18 +1073,21 @@ function initNetworkMap(assets) {
     return;
   }
 
+  // Repulsion shrinks as the graph grows, and x/y pull keeps it inside the box.
   const sim = d3.forceSimulation(nodes)
-    .force('link', d3.forceLink(links).id(n => n.id).distance(l => l.target.kind === 'ip' ? 50 : 80))
-    .force('charge', d3.forceManyBody().strength(-180))
-    .force('center', d3.forceCenter(width / 2, height / 2))
-    .force('collide', d3.forceCollide(18));
+    .force('link', d3.forceLink(links).id(n => n.id).distance(l => l.target.kind === 'host' ? 60 : 28).strength(0.9))
+    .force('charge', d3.forceManyBody().strength(-Math.max(60, 6000 / nodes.length)))
+    .force('x', d3.forceX(width / 2).strength(0.04))
+    .force('y', d3.forceY(height / 2).strength(0.07))
+    .force('collide', d3.forceCollide(n => n.kind === 'host' ? 40 : 8));
   const link = svg.append('g').selectAll('line').data(links).join('line')
     .attr('stroke', 'rgba(237,237,237,0.14)').attr('stroke-width', 1);
   const node = svg.append('g').selectAll('g').data(nodes).join('g');
   node.append('circle')
     .attr('r', n => n.kind === 'host' ? 8 : n.kind === 'zone' ? 6 : 4)
     .attr('fill', n => n.color);
-  node.filter(n => n.kind !== 'ip').append('text')
+  // Only hosts and zones are labelled; nameservers and IPs name themselves on hover.
+  node.filter(n => n.kind === 'host' || n.kind === 'zone').append('text')
     .attr('x', 12).attr('y', 4).attr('fill', '#a1a1a6').attr('font-size', 11)
     .attr('font-family', "'Geist Mono', ui-monospace, monospace").text(n => n.label);
   node.on('mousemove', (e, n) => {
@@ -1094,8 +1101,12 @@ function initNetworkMap(assets) {
     .on('drag', (e, n) => { n.fx = e.x; n.fy = e.y; })
     .on('end', (e, n) => { if (!e.active) sim.alphaTarget(0); n.fx = null; n.fy = null; }));
   sim.on('tick', () => {
+    for (const n of nodes) {
+      n.x = Math.max(12, Math.min(width - 130, n.x)); n.y = Math.max(12, Math.min(height - 12, n.y));
+      if (n.x > width - 400 && n.y < 260) n.x = width - 400; // keep clear of the legend (top right)
+    }
     link.attr('x1', l => l.source.x).attr('y1', l => l.source.y).attr('x2', l => l.target.x).attr('y2', l => l.target.y);
-    node.attr('transform', n => `translate(${Math.max(10, Math.min(width - 10, n.x))},${Math.max(10, Math.min(height - 10, n.y))})`);
+    node.attr('transform', n => `translate(${n.x},${n.y})`);
   });
 }
 
