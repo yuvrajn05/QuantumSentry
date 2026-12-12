@@ -281,6 +281,7 @@ func setupRouter() *gin.Engine {
 		// ── GET /assets ─────────────────────────────────────────────────────
 		// Newest scan per target with certificate and DNS/HTTP discovery.
 		protected.GET("/assets", RequireRole("admin", "auditor", "viewer"), handleAssets)
+		protected.GET("/cbom/:id", RequireRole("admin", "auditor", "viewer"), handleCBOM)
 
 		// ── GET /cbom/summary ───────────────────────────────────────────────
 		// Returns aggregated cipher, key-length, CA, and TLS version data.

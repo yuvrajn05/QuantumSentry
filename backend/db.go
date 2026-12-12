@@ -201,7 +201,7 @@ func GetHistory(owner string, limit int) ([]ScanRecord, error) {
 // GetScanByID returns the full CBOM JSON for a specific scan ID.
 func GetScanByID(id string) (*ScanRecord, error) {
 	row := DB.QueryRow(`
-		SELECT id, timestamp, target, verdict, verdict_label, tls_version, selected_group, cbom_json
+		SELECT id, timestamp, target, verdict, verdict_label, tls_version, selected_group, cbom_json, owner
 		FROM scans WHERE id = ?`, id)
 
 	var r ScanRecord
@@ -209,7 +209,7 @@ func GetScanByID(id string) (*ScanRecord, error) {
 		&r.ID, &r.Timestamp, &r.Target,
 		&r.Verdict, &r.VerdictLabel,
 		&r.TLSVersion, &r.SelectedGroup,
-		&r.CBOMJson,
+		&r.CBOMJson, &r.Owner,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil

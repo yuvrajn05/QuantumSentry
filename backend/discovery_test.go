@@ -143,3 +143,31 @@ func TestAssetsEndpoint(t *testing.T) {
 		t.Errorf("second visitor got %s, want no assets", w.Body)
 	}
 }
+
+func TestCBOMEndpointIsScopedToOwner(t *testing.T) {
+	t.Setenv("QS_DEMO_SESSIONS", "true")
+	useFakeScanner(t, "ok")
+	r := setupRouter()
+	owner, other := demoSession(t, r), demoSession(t, r)
+	admin := login(t, r, "admin", adminPW)
+
+	doRequest(t, r, "GET", "/scan?target=owned.example.com:443", owner, "")
+	var resp struct{ Assets []AssetView }
+	_ = json.Unmarshal(doRequest(t, r, "GET", "/assets", owner, "").Body.Bytes(), &resp)
+	if len(resp.Assets) != 1 || resp.Assets[0].ID == "" {
+		t.Fatalf("assets = %+v, want one with an id", resp.Assets)
+	}
+	path := "/cbom/" + resp.Assets[0].ID
+	for _, tc := range []struct {
+		who   string
+		token string
+		want  int
+	}{{"owner", owner, 200}, {"other visitor", other, 404}, {"admin", admin, 200}} {
+		if w := doRequest(t, r, "GET", path, tc.token, ""); w.Code != tc.want {
+			t.Errorf("%s: status %d, want %d", tc.who, w.Code, tc.want)
+		}
+	}
+	if w := doRequest(t, r, "GET", "/cbom/no-such-id", admin, ""); w.Code != 404 {
+		t.Errorf("unknown id: status %d, want 404", w.Code)
+	}
+}

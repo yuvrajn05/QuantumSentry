@@ -121,6 +121,7 @@ func truncate(s string, n int) string {
 // AssetView is one row of GET /assets: the newest scan of a target, with the
 // fields the dashboard's inventory and discovery pages show.
 type AssetView struct {
+	ID           string     `json:"id"` // scan id, for GET /cbom/:id
 	Target       string     `json:"target"`
 	Timestamp    string     `json:"timestamp"`
 	Verdict      string     `json:"verdict"`
@@ -172,7 +173,7 @@ func handleAssets(c *gin.Context) {
 		_ = json.Unmarshal([]byte(r.CBOMJson), &cb)
 		tier, score := verdictToTier(r.Verdict, r.TLSVersion, r.SelectedGroup)
 		a := AssetView{
-			Target: r.Target, Timestamp: r.Timestamp, Verdict: r.Verdict, VerdictLabel: r.VerdictLabel,
+			ID: r.ID, Target: r.Target, Timestamp: r.Timestamp, Verdict: r.Verdict, VerdictLabel: r.VerdictLabel,
 			Tier: tier, Score: score, TLSVersion: r.TLSVersion, KEMGroup: r.SelectedGroup,
 		}
 		if len(cb.Assets) > 0 {
@@ -194,4 +195,20 @@ func handleAssets(c *gin.Context) {
 		assets = append(assets, a)
 	}
 	c.JSON(http.StatusOK, gin.H{"assets": assets})
+}
+
+// handleCBOM returns the full CBOM of one scan. A demo session may only read
+// its own scans; a scan it does not own is reported as not found, so scan ids
+// cannot be probed.
+func handleCBOM(c *gin.Context) {
+	r, err := GetScanByID(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if r == nil || (scanScope(c) != "" && r.Owner != scanScope(c)) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "scan not found"})
+		return
+	}
+	c.Data(http.StatusOK, "application/json", []byte(r.CBOMJson))
 }
