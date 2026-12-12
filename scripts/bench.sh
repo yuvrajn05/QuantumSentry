@@ -2,6 +2,7 @@
 # Times bulk scans through the QuantumSentry API.
 #
 # Usage: QS_USER=admin QS_PASSWORD=... scripts/bench.sh <base-url> <targets-file> [runs]
+#   Without QS_USER it asks for a guest session (servers with QS_DEMO_SESSIONS=true).
 #   targets-file: one host:port per line (max 20, the bulk-scan limit)
 #   runs:         how many times to repeat the bulk scan (default 5)
 #
@@ -12,15 +13,18 @@ set -euo pipefail
 base="${1:?base URL}"
 targets_file="${2:?targets file}"
 runs="${3:-5}"
-: "${QS_USER:?set QS_USER}" "${QS_PASSWORD:?set QS_PASSWORD}"
 
 targets_json="$(grep -v '^\s*$' "$targets_file" | sed 's/.*/"&"/' | paste -sd, -)"
 count="$(grep -cv '^\s*$' "$targets_file")"
 body="{\"targets\":[${targets_json}]}"
 
-token="$(curl -fsS -X POST "$base/auth/login" -H 'Content-Type: application/json' \
-  -d "{\"username\":\"$QS_USER\",\"password\":\"$QS_PASSWORD\"}" |
-  sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
+if [ -n "${QS_USER:-}" ]; then
+  login="$(curl -fsS -X POST "$base/auth/login" -H 'Content-Type: application/json' \
+    -d "{\"username\":\"$QS_USER\",\"password\":\"${QS_PASSWORD:?set QS_PASSWORD}\"}")"
+else
+  login="$(curl -fsS -X POST "$base/auth/demo")"
+fi
+token="$(printf '%s' "$login" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
 [ -n "$token" ] || { echo "login failed" >&2; exit 1; }
 
 echo "Bulk scan of $count targets, $runs runs, against $base"

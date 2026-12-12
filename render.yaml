@@ -2,8 +2,8 @@
 # Create it in the Render dashboard: New > Blueprint > pick this repo.
 #
 # Free web services sleep after 15 minutes idle and have no persistent disk,
-# so the SQLite database starts empty on every restart. The demo re-seeds
-# itself by scanning the allowlisted hosts at startup.
+# so the SQLite database starts empty on every restart. That is fine here:
+# every visitor gets their own guest session and fills it with their own scans.
 services:
   - type: web
     name: quantumsentry-demo
@@ -16,20 +16,18 @@ services:
       # Random JWT signing key, generated once by Render. Never in the repo.
       - key: QS_JWT_SECRET
         generateValue: true
-      # Password for the public "demo" account (viewer role). Render asks
-      # for it when the Blueprint is created; it is published in the README.
-      - key: QS_DEMO_PASSWORD
-        sync: false
+      # One-click guest sessions (viewer role, each sees only its own scans).
+      - key: QS_DEMO_SESSIONS
+        value: "true"
       # Free hosts may not grant NET_RAW: use the scanner copy without the
       # capability, and skip packet capture (TLS-only results).
       - key: QS_SCANNER_PATH
         value: /app/scanner-nocap
       - key: QS_SCANNER_NO_CAPTURE
         value: "true"
-      # Abuse protection: only these targets, at most 10 scans/min per user.
-      - key: QS_SCAN_ALLOWLIST
-        value: google.com:443,cloudflare.com:443,github.com:443,wikipedia.org:443,example.com:443
+      # Abuse protection: any public host on port 443 only (private, loopback
+      # and cloud-metadata IPs are refused), at most 10 scans/min per user.
+      - key: QS_SCAN_PUBLIC_ONLY
+        value: "true"
       - key: QS_SCAN_RATE_PER_MIN
         value: "10"
-      - key: QS_DEMO_SEED_SCANS
-        value: "true"
