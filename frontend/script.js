@@ -34,17 +34,15 @@
    ┌─ Data Layer ──────────────────────────────────────────────────────────┐
    │  api(method, path, body)  — wraps fetch(), injects Bearer token       │
    │  All dashboard data from backend REST endpoints:                      │
-   │    /stats  /cbom/summary  /posture  /cyber-rating  /history           │
+   │    /stats  /cbom/summary  /posture  /cyber-rating  /assets  /cbom/:id │
    └───────────────────────────────────────────────────────────────────────┘
    ┌─ Chart Layer ─────────────────────────────────────────────────────────┐
    │  makeChart(id, type, data, options)  — Chart.js v4 factory            │
    │  Destroys and recreates on each page navigation to avoid ghost charts │
    └───────────────────────────────────────────────────────────────────────┘
    ┌─ Visualisations ──────────────────────────────────────────────────────┐
-   │  initGeoMap()   — SVG world map, equirectangular projection,          │
-   │                   animated bubbles, live scan counts from /history    │
    │  initNetworkMap() — D3.js v7 force-directed topology graph            │
-   │                     (PNB Hub → domain/IP nodes, PQC colour coding)    │
+   │                     (zone → host → IP / nameserver, tier colours)     │
    └───────────────────────────────────────────────────────────────────────┘
    ┌─ PDF Generation ──────────────────────────────────────────────────────┐
    │  generateExecPDF(stats, posture, rating)                              │
@@ -52,7 +50,7 @@
    │    Page 2: Chart.js canvas images (toDataURL → jsPDF addImage)        │
    └───────────────────────────────────────────────────────────────────────┘
 
-   DEPENDENCIES (loaded via CDN in index.html)
+   DEPENDENCIES (loaded via CDN in app.html)
    ───────────────────────────────────────────
    - Chart.js   v4.4.0  — KPI charts, donut, bar, timeline charts
    - D3.js      v7.9.0  — Force-directed network topology graph
@@ -60,9 +58,9 @@
 
    DATA SOURCES
    ────────────
-   - Live data:    /stats, /history, /cbom/summary, /posture, /cyber-rating
-   - Demo data:    Discovery tabs (Domains/SSL/IP/Software) — representative
-                   passive-DNS & Shodan equivalent data clearly labelled in UI
+   - Everything comes from scans this session ran: /assets carries each
+     host's TLS result, leaf certificate, DNS records and Server header.
+     A guest session (POST /auth/demo) sees only its own scans.
 
    CODING CONVENTIONS
    ──────────────────
@@ -169,11 +167,33 @@ async function doLogin() {
     btn.disabled = false; btn.textContent = 'Sign in';
   }
 }
-// The read-only demo account is public (it is printed on the sign-in card)
-function fillDemoLogin() {
-  document.getElementById('loginUser').value = 'demo';
-  document.getElementById('loginPass').value = 'QuantumDemo2026';
-  doLogin();
+// A throwaway viewer account from POST /auth/demo (enabled on the public
+// demo). It sees only the scans it runs. Returns false if guests are off.
+async function startGuest() {
+  const btn = document.getElementById('guestBtn');
+  btn.disabled = true;
+  try {
+    const data = await api('POST', '/auth/demo');
+    TOKEN = data.token;
+    localStorage.setItem('qs_token', TOKEN);
+    await bootApp();
+    return true;
+  } catch (e) {
+    const errEl = document.getElementById('loginError');
+    errEl.textContent = e.message.includes('disabled') ? 'Guest access is off on this server. Sign in with an account.' : e.message;
+    errEl.classList.remove('hidden');
+    return false;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+const isGuest = () => !!CURRENT_USER && (CURRENT_USER.username || '').startsWith('demo-');
+
+// Show the sign-in card over the app (a guest switching to a real account)
+function showLogin() {
+  document.getElementById('loginOverlay').classList.remove('hidden');
+  document.getElementById('loginUser').focus();
 }
 
 document.getElementById('loginPass').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
@@ -198,8 +218,10 @@ async function bootApp() {
   document.getElementById('appShell').classList.remove('hidden');
 
   // Fill header & sidebar
-  const uname = CURRENT_USER.username || 'user';
+  const uname = isGuest() ? 'guest' : (CURRENT_USER.username || 'user');
   const role  = CURRENT_USER.role    || 'viewer';
+  document.getElementById('sidebarSignin').classList.toggle('hidden', !isGuest());
+  document.getElementById('sidebarSignout').classList.toggle('hidden', isGuest());
   document.getElementById('sidebarUser').innerHTML = `Signed in as <span class="mono">${esc(uname)}</span>`;
   document.getElementById('headerUser').textContent = uname;
   document.getElementById('headerRole').textContent = role;
@@ -242,7 +264,7 @@ async function loadPage(page) {
   switch (page) {
     case 'home':      await loadHome();      break;
     case 'inventory': await loadInventory(); break;
-    case 'discovery': loadDiscovery();       break;
+    case 'discovery': await loadDiscovery(); break;
     case 'cbom':      await loadCBOM();      break;
     case 'posture':   await loadPosture();   break;
     case 'rating':    await loadRating();    break;
@@ -264,261 +286,221 @@ function makeChart(id, type, data, options) {
 }
 
 // ── PAGE: HOME ───────────────────────────────────────────────────
+// Example sets fill the scan box; the visitor still presses Scan.
+const EXAMPLE_SETS = {
+  tech:  ['google.com', 'cloudflare.com', 'github.com', 'microsoft.com', 'apple.com'],
+  banks: ['onlinesbi.sbi', 'hdfcbank.com', 'icicibank.com', 'axisbank.com', 'pnbindia.in'],
+  gov:   ['india.gov.in', 'uidai.gov.in', 'irctc.co.in', 'gov.uk', 'usa.gov'],
+};
+
+function loadExampleSet(name) {
+  const input = document.getElementById('homeTarget');
+  input.value = EXAMPLE_SETS[name].join(', ');
+  input.focus();
+}
+
+// "https://Example.com/x, b.org:443\nc.net" -> ["example.com:443", "b.org:443", "c.net:443"]
+function parseTargets(text) {
+  const out = [];
+  for (let s of text.split(/[\s,;]+/)) {
+    s = s.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').split(/[/?#]/)[0];
+    if (!s) continue;
+    if (!/:\d+$/.test(s)) s += ':443';
+    if (!out.includes(s)) out.push(s);
+  }
+  return out;
+}
+
+const shortHost = t => (t || '').replace(/:443$/, '');
+
+// Scan one host with GET /scan, or several with POST /scan/bulk (the server
+// runs at most 3 at a time). Returns [{target, status, error}].
+async function runScans(targets) {
+  if (targets.length === 1) {
+    try {
+      await api('GET', `/scan?target=${encodeURIComponent(targets[0])}`);
+      return [{ target: targets[0], status: 'ok' }];
+    } catch (e) {
+      return [{ target: targets[0], status: 'error', error: e.message }];
+    }
+  }
+  const res = await api('POST', '/scan/bulk', { targets });
+  return res.results || [];
+}
+
+// Rows under a scan box: one per host, each with its outcome.
+function renderScanResults(el, results, assets) {
+  const byTarget = Object.fromEntries((assets || []).map(a => [a.target, a]));
+  el.innerHTML = results.map(r => {
+    const a = byTarget[r.target];
+    if (r.status !== 'ok' || !a) {
+      return `<div class="scan-result-row"><span class="mono">${esc(shortHost(r.target))}</span><span class="scan-result-error">${esc(r.error || 'Scan failed')}</span></div>`;
+    }
+    return `<div class="scan-result-row">
+      <span class="mono">${esc(shortHost(a.target))}</span>
+      <span><i class="dot ${tierKey(a.tier)}"></i>${esc(a.tier)}</span>
+      <span class="mono muted">${esc(a.tls_version || '—')}</span>
+      <span class="mono muted">${esc(a.kem_group || '—')}</span>
+      <span class="mono num">${a.score}</span>
+    </div>`;
+  }).join('');
+}
+
+// Shared by Home and Inventory: read the box, scan, show per-host results.
+async function scanFromInput(inputId, btn, statusEl, resultsEl) {
+  const input = document.getElementById(inputId);
+  const targets = parseTargets(input.value);
+  if (!targets.length) { setStatus(statusEl, 'error', 'Enter at least one host, for example example.com'); return false; }
+  if (targets.length > 20) { setStatus(statusEl, 'error', `That is ${targets.length} hosts; scan at most 20 at once`); return false; }
+  if (btn) btn.disabled = true;
+  setStatus(statusEl, 'loading', targets.length === 1
+    ? `Running a TLS handshake with ${shortHost(targets[0])}`
+    : `Scanning ${targets.length} hosts, three at a time on the server`);
+  try {
+    const results = await runScans(targets);
+    const ok = results.filter(r => r.status === 'ok').length;
+    const assets = await fetchAssets();
+    if (resultsEl) renderScanResults(resultsEl, results, assets);
+    setStatus(statusEl, ok ? 'ok' : 'error', `${ok} of ${targets.length} scanned`);
+    if (ok) input.value = '';
+    return true;
+  } catch (e) {
+    setStatus(statusEl, 'error', e.message);
+    return false;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function homeRunScan() {
+  const done = await scanFromInput('homeTarget', document.getElementById('homeScanBtn'),
+    document.getElementById('homeScanStatus'), document.getElementById('homeScanResults'));
+  if (done) loadHome();
+}
+document.getElementById('homeTarget').addEventListener('keydown', e => { if (e.key === 'Enter') homeRunScan(); });
+
 async function loadHome() {
-  // KPI counters
-  let stats = {};
-  try { stats = await api('GET', '/stats'); } catch {}
-  const total = stats.total_scans || 0;
-  document.getElementById('kpiTotal').textContent  = total;
+  const [stats, rating, postureData, cbomSum, assets] = await Promise.all([
+    api('GET', '/stats').catch(() => ({})),
+    api('GET', '/cyber-rating').catch(() => ({})),
+    api('GET', '/posture').catch(() => ({})),
+    api('GET', '/cbom/summary').catch(() => ({})),
+    fetchAssets().catch(() => []),
+  ]);
+
+  document.getElementById('kpiTotal').textContent  = assets.length;
   document.getElementById('kpiSafe').textContent   = stats.safe_count   || 0;
   document.getElementById('kpiHybrid').textContent = stats.hybrid_count || 0;
   document.getElementById('kpiVuln').textContent   = stats.vuln_count   || 0;
   document.getElementById('kpiTLS13').textContent  = stats.tls13_count  || 0;
+  document.getElementById('homeEmpty').classList.toggle('hidden', assets.length > 0);
 
-  // Cyber score: figure, tier and the 0–1000 ruler
-  try {
-    const rating = await api('GET', '/cyber-rating');
-    const score = rating.enterprise_score || 0;
-    document.getElementById('kpiScore').textContent = score;
-    document.getElementById('homeScoreTier').innerHTML = `<i class="dot ${tierKey(rating.tier)}"></i>${esc(rating.tier || '—')}`;
-    renderScoreScale(document.getElementById('homeScoreScale'), score);
-  } catch { document.getElementById('kpiScore').textContent = '—'; }
+  const score = assets.length ? (rating.enterprise_score || 0) : null;
+  document.getElementById('kpiScore').textContent = score == null ? '—' : score;
+  document.getElementById('homeScoreTier').innerHTML = score == null
+    ? '<span class="muted">No scans yet</span>'
+    : `<i class="dot ${tierKey(rating.tier)}"></i>${esc(rating.tier || '—')}`;
+  renderScoreScale(document.getElementById('homeScoreScale'), score || 0);
 
-  // Posture share
-  let postureData = {};
-  try { postureData = await api('GET', '/posture'); } catch {}
   renderShare(document.getElementById('homePosture'), [
     { key: 'elite',    label: 'Elite-PQC', n: postureData.elite    || 0 },
     { key: 'standard', label: 'Standard',  n: postureData.standard || 0 },
     { key: 'legacy',   label: 'Legacy',    n: postureData.legacy   || 0 },
     { key: 'critical', label: 'Critical',  n: postureData.critical || 0 },
   ]);
-
-  // TLS versions, TLS 1.3 in the accent
-  let cbomSum = {};
-  try { cbomSum = await api('GET', '/cbom/summary'); } catch {}
   renderBarList('homeTLS', cbomSum.tls_versions || {}, /1\.3/);
+  renderBarList('homeKEM', cbomSum.kem_groups || {}, /MLKEM/i);
 
-  // Fetch history once — reuse for expiry + IPv4/v6
-  let histData = {};
-  try { histData = await fetchScans(); } catch {}
-  const scans = histData.scans || [];
+  renderIPStats(assets);
+  renderCertExpiry(assets);
+  renderNameservers(assets);
 
-  // ── IPv4 / IPv6 breakdown doughnut ────────────────────────────
-  loadIPChart(scans);
-
-  // ── Certificate Expiry Timeline (derived from CBOM) ────────
-  loadCertExpiryList(scans);
-
-  // ── Nameserver Records (realistic PNB mock) ────────────────
-  loadNameserverRecords();
-
-  // ── Geographic Asset Map ────────────────────────────────────
-  initGeoMap();
-
-  // Recent scans list
   const list = document.getElementById('homeRecentScans');
-  list.innerHTML = '';
-  if (!scans.length) {
-    list.innerHTML = '<div class="empty-text">No scans yet. Run a quick scan above</div>';
-    return;
-  }
-  scans.slice(0, 10).forEach(s => {
-    list.innerHTML += `<div class="recent-item">
-      <span class="recent-target">${esc(s.target)}</span>
-      <span class="badge ${verdictBadge(s.verdict)}">${esc(s.verdict_label || s.verdict)}</span>
-      <span class="recent-time">${relativeTime(s.timestamp)}</span>
-    </div>`;
-  });
+  list.innerHTML = assets.length
+    ? assets.slice(0, 10).map(a => `<div class="recent-item">
+        <span class="recent-target">${esc(shortHost(a.target))}</span>
+        <span class="badge ${verdictBadge(a.verdict)}">${esc(a.verdict_label || a.verdict)}</span>
+        <span class="recent-time">${relativeTime(a.timestamp)}</span>
+      </div>`).join('')
+    : '<div class="empty-text">No scans yet</div>';
 }
 
-// IPv4 / IPv6 share of scan targets
-function loadIPChart(scans) {
-  let v4 = 0, v6 = 0;
-  // A target is IPv6 if, after stripping port, the host contains ":"
-  scans.forEach(s => {
-    const host = (s.target || '').replace(/:\d+$/, '');
-    const bare = host.replace(/^\[|\]$/g, '');
-    if (bare.includes(':')) v6++; else v4++;
-  });
-  renderShare(document.getElementById('homeIPStats'), [
-    { key: 'light',   label: 'IPv4', n: v4 },
-    { key: 'neutral', label: 'IPv6', n: v6 },
-  ]);
+// How many scanned hosts publish IPv4 and IPv6 addresses in DNS
+function renderIPStats(assets) {
+  const withDNS = assets.filter(a => a.discovery);
+  const v4 = withDNS.filter(a => a.discovery.ipv4.length).length;
+  const v6 = withDNS.filter(a => a.discovery.ipv6.length).length;
+  const el = document.getElementById('homeIPStats');
+  if (!withDNS.length) { el.innerHTML = '<div class="empty-text">No DNS data yet</div>'; return; }
+  el.innerHTML = `<div class="ip-stat"><span>Hosts with IPv4 (A records)</span><span class="mono">${v4} of ${withDNS.length}</span></div>
+    <div class="ip-stat"><span>Hosts with IPv6 (AAAA records)</span><span class="mono">${v6} of ${withDNS.length}</span></div>`;
 }
 
-// Build certificate expiry timeline from scan CBOM data via posture endpoint
-async function loadCertExpiryList(scans) {
+const daysUntil = iso => { const t = Date.parse(iso); return Number.isNaN(t) ? null : Math.round((t - Date.now()) / 86400000); };
+
+// Leaf certificates, soonest expiry first, on a one-year bar
+function renderCertExpiry(assets) {
   const el = document.getElementById('homeCertExpiry');
-  if (!el) return;
-  if (!canReadHistory()) {
-    el.innerHTML = '<div class="empty-text">Certificate details are visible to admin and auditor accounts</div>';
-    return;
-  }
-
-  // Fetch full CBOM for each scan to get valid_to dates
-  const now = Date.now();
-  const MAX_DAYS = 365; // show certs expiring in the next year
-  const entries = [];
-
-  // Use up to 15 most recent scans to keep it snappy
-  for (const s of scans.slice(0, 15)) {
-    try {
-      const full = await api('GET', `/history/${encodeURIComponent(s.id)}`);
-      const asset = (full.assets || [])[0] || {};
-      const cert  = (asset.certificates || [])[0];
-      if (cert && cert.valid_to) {
-        const exp  = new Date(cert.valid_to);
-        const days = Math.round((exp - now) / 86400000);
-        if (days < MAX_DAYS) {
-          entries.push({ host: s.target, days, exp });
-        }
-      }
-    } catch { /* skip */ }
-  }
-
-  if (!entries.length) {
-    el.innerHTML = '<div class="empty-text">No certificate data yet</div>';
-    return;
-  }
-
-  // Sort by soonest expiry first
-  entries.sort((a, b) => a.days - b.days);
-
+  const entries = assets.filter(a => a.cert && daysUntil(a.cert.valid_to) != null)
+    .map(a => ({ host: shortHost(a.target), days: daysUntil(a.cert.valid_to) }))
+    .sort((x, y) => x.days - y.days);
+  if (!entries.length) { el.innerHTML = '<div class="empty-text">No certificates yet</div>'; return; }
   el.innerHTML = entries.slice(0, 8).map(e => {
     const cls   = e.days <= 30 ? 'urgent' : e.days <= 90 ? 'warn' : 'ok';
-    const label = e.days < 0  ? `Expired ${Math.abs(e.days)}d ago` :
-                  e.days === 0 ? 'Expires today' : `${e.days} days`;
-    const pct   = Math.max(0, Math.min(100, Math.round(e.days / MAX_DAYS * 100)));
+    const label = e.days < 0 ? `Expired ${-e.days}d ago` : e.days === 0 ? 'Expires today' : `${e.days} days`;
+    const pct   = Math.max(0, Math.min(100, Math.round(e.days / 365 * 100)));
     return `<div class="expiry-item">
-      <div class="expiry-label">
-        <span class="expiry-host" title="${esc(e.host)}">${esc(e.host)}</span>
-        <span class="expiry-days ${cls}">${label}</span>
-      </div>
+      <div class="expiry-label"><span class="expiry-host" title="${esc(e.host)}">${esc(e.host)}</span><span class="expiry-days ${cls}">${label}</span></div>
       <div class="expiry-bar-bg"><div class="expiry-bar ${cls}" style="width:${pct}%"></div></div>
     </div>`;
   }).join('');
 }
 
-// Static PNB nameserver records
-function loadNameserverRecords() {
-  const ns = document.getElementById('homeNSBody');
-  if (!ns) return;
-  const records = [
-    { domain:'pnb.bank.in',          ns:'ns1.nixi-ns.in',   type:'NS' },
-    { domain:'pnb.bank.in',          ns:'ns2.nixi-ns.in',   type:'NS' },
-    { domain:'pnb.co.in',            ns:'ns1.nixi-ns.in',   type:'NS' },
-    { domain:'pnbisl.com',           ns:'ns01.microsec.com', type:'NS' },
-    { domain:'pnbhousing.com',       ns:'ns1.cloudflare.com',type:'NS' },
-    { domain:'www.pnb.bank.in',      ns:'40.104.62.216',    type:'A'  },
-    { domain:'mail.pnb.bank.in',     ns:'103.25.151.22',    type:'MX' },
-  ];
-  ns.innerHTML = records.map(r =>
-    `<tr><td class="mono">${r.domain}</td><td class="mono">${r.ns}</td><td class="mono muted">${r.type}</td></tr>`
-  ).join('');
-}
-
-// ── HOME Quick Scan ──────────────────────────────────────────────
-async function homeRunScan() {
-  const target = document.getElementById('homeTarget').value.trim();
-  const status = document.getElementById('homeScanStatus');
-  const btn    = document.getElementById('homeScanBtn');
-  if (!target) return;
-  btn.disabled = true;
-  setStatus(status, 'loading', `Scanning ${target}`);
-  try {
-    const data = await api('GET', `/scan?target=${encodeURIComponent(target)}`);
-    const v = data.pqc_verdict || {};
-    const label = v.verdict === 'safe' ? 'Post-quantum safe' : v.verdict === 'hybrid' ? 'Hybrid PQ' : 'Quantum vulnerable';
-    setStatus(status, 'ok', `${label} · TLS ${data.tls_version || '?'} · ${data.selected_group || 'no key-exchange group'}`);
-    loadHome();
-  } catch (e) {
-    setStatus(status, 'error', e.message);
-  } finally {
-    btn.disabled = false;
+// NS records of each scanned host's zone, one row per nameserver
+function renderNameservers(assets) {
+  const body = document.getElementById('homeNSBody');
+  const seen = new Set();
+  const rows = [];
+  for (const a of assets) {
+    const d = a.discovery;
+    if (!d || !d.zone || seen.has(d.zone)) continue;
+    seen.add(d.zone);
+    for (const ns of d.nameservers) rows.push(`<tr><td class="mono">${esc(d.zone)}</td><td class="mono">${esc(ns)}</td></tr>`);
   }
+  body.innerHTML = rows.length ? rows.slice(0, 12).join('') : '<tr><td colspan="2" class="table-empty">No DNS data yet</td></tr>';
 }
 
 // ── PAGE: ASSET INVENTORY ─────────────────────────────────────────
 async function loadInventory() {
-  let histData = {};
-  try { histData = await fetchScans(); } catch {}
-  const scans = histData.scans || [];
-
-  // Count expiring certs (<90 days) from scan data
-  let safe=0, hybrid=0, vuln=0, expiring=0;
-  const now = Date.now();
-  for (const s of scans) {
-    if (s.verdict==='safe') safe++;
-    else if (s.verdict==='hybrid') hybrid++;
-    else vuln++;
-    // Try to get cert expiry from CBOM without a second HTTP call
-    // We'll count using the /cbom/summary aggregate later if needed
-  }
-
-  // Try to get expiring count from cbom/summary active_certs age estimate
-  try {
-    const cbomSum = await api('GET', '/cbom/summary');
-    // Approximate: use weak_crypto as a proxy for at-risk certs
-    expiring = cbomSum.expiring_90 || 0;
-  } catch {}
-
-  document.getElementById('invTotal').textContent   = scans.length;
-  document.getElementById('invSafe').textContent    = safe;
-  document.getElementById('invHybrid').textContent  = hybrid;
-  document.getElementById('invVuln').textContent    = vuln;
-  document.getElementById('invExpiring').textContent = expiring || '—';
-
-  renderInventoryTable(scans);
+  const assets = await fetchAssets().catch(() => []);
+  const count = v => assets.filter(a => a.verdict === v).length;
+  document.getElementById('invTotal').textContent  = assets.length;
+  document.getElementById('invSafe').textContent   = count('safe');
+  document.getElementById('invHybrid').textContent = count('hybrid');
+  document.getElementById('invVuln').textContent   = count('vuln');
+  document.getElementById('invExpiring').textContent =
+    assets.filter(a => a.cert && daysUntil(a.cert.valid_to) != null && daysUntil(a.cert.valid_to) <= 90).length;
+  renderInventoryTable(assets);
 }
 
-// Re-scan all previously scanned targets
-async function invScanAll() {
-  const btn    = document.getElementById('scanAllBtn');
-  const status = document.getElementById('invScanStatus');
-  let histData = {};
-  try { histData = await fetchScans(); } catch {}
-  const targets = [...new Set((histData.scans || []).map(s => s.target))];
-  if (!targets.length) {
-    setStatus(status, 'error', 'No assets yet. Scan at least one target first');
-    return;
-  }
-  btn.disabled = true;
-  setStatus(status, 'loading', `Re-scanning ${targets.length} assets`);
-  try {
-    const res = await api('POST', '/scan/bulk', { targets });
-    const ok  = (res.results || []).filter(r => r.status === 'ok').length;
-    setStatus(status, 'ok', `Re-scan complete: ${ok} of ${targets.length} updated`);
-    await loadInventory();
-  } catch (e) {
-    setStatus(status, 'error', e.message);
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-function renderInventoryTable(scans) {
+function renderInventoryTable(assets) {
   const tbody = document.getElementById('invTableBody');
-  if (!scans.length) {
-    tbody.innerHTML = '<tr><td colspan="7" class="table-empty">No assets scanned yet.</td></tr>';
+  if (!assets.length) {
+    tbody.innerHTML = '<tr><td colspan="9" class="table-empty">No assets yet. Scan a site above.</td></tr>';
     return;
   }
-  tbody.innerHTML = scans.map(s => {
-    const risk = s.verdict === 'vuln' ? '<span class="risk-high">High</span>'
-                : s.verdict === 'hybrid' ? '<span class="risk-medium">Medium</span>'
-                : '<span class="risk-low">Low</span>';
-    const tls  = s.tls_version  || '—';
-    const kem  = s.selected_group || '—';
+  tbody.innerHTML = assets.map(a => {
+    const days = a.cert ? daysUntil(a.cert.valid_to) : null;
     return `<tr>
-      <td><strong>${esc(s.target)}</strong></td>
-      <td class="mono">${relativeTime(s.timestamp)}</td>
-      <td class="mono">${esc(tls)}</td>
-      <td class="mono">${esc(kem)}</td>
-      <td><span class="badge ${verdictBadge(s.verdict)}">${esc(s.verdict_label || s.verdict)}</span></td>
-      <td>${risk}</td>
-      <td>${s.id
-        ? `<button class="tbl-btn" onclick="openCBOMModal('${esc(s.id)}','${esc(s.target)}')">CBOM</button>`
-        : '<span class="muted" title="Full CBOM: admin or auditor only">—</span>'}</td>
+      <td><strong class="mono">${esc(shortHost(a.target))}</strong></td>
+      <td class="mono">${esc(a.ip || '—')}</td>
+      <td class="mono">${esc(a.tls_version || '—')}</td>
+      <td class="mono">${esc(a.kem_group || '—')}</td>
+      <td class="nowrap"><i class="dot ${tierKey(a.tier)}"></i>${esc(a.tier)}</td>
+      <td class="mono num">${a.score}</td>
+      <td class="mono">${days == null ? '—' : days < 0 ? 'expired' : `in ${days} days`}</td>
+      <td class="mono">${relativeTime(a.timestamp)}</td>
+      <td><button class="tbl-btn" onclick="openCBOMModal('${esc(a.id)}','${esc(a.target)}')">CBOM</button></td>
     </tr>`;
   }).join('');
 }
@@ -531,34 +513,38 @@ function invFilter() {
 }
 
 async function invRunScan() {
-  const target = document.getElementById('invTarget').value.trim();
+  const done = await scanFromInput('invTarget', null, document.getElementById('invScanStatus'), null);
+  if (done) loadInventory();
+}
+document.getElementById('invTarget').addEventListener('keydown', e => { if (e.key === 'Enter') invRunScan(); });
+
+// Re-scan every asset already in the inventory (20 at most per batch)
+async function invScanAll() {
+  const btn = document.getElementById('scanAllBtn');
   const status = document.getElementById('invScanStatus');
-  if (!target) return;
-  setStatus(status, 'loading', `Scanning ${target}`);
+  const targets = (await fetchAssets().catch(() => [])).map(a => a.target).slice(0, 20);
+  if (!targets.length) { setStatus(status, 'error', 'No assets yet. Scan at least one site first'); return; }
+  btn.disabled = true;
+  setStatus(status, 'loading', `Re-scanning ${targets.length} assets`);
   try {
-    await api('GET', `/scan?target=${encodeURIComponent(target)}`);
-    setStatus(status, 'ok', `Scan complete for ${target}`);
+    const results = await runScans(targets);
+    setStatus(status, 'ok', `${results.filter(r => r.status === 'ok').length} of ${targets.length} updated`);
     await loadInventory();
   } catch (e) {
     setStatus(status, 'error', e.message);
+  } finally {
+    btn.disabled = false;
   }
 }
 
+// A text file with one host per line ("#" starts a comment)
 async function invBulkUpload(event) {
   const file = event.target.files[0];
+  event.target.value = '';
   if (!file) return;
-  const status = document.getElementById('invScanStatus');
-  const text = await file.text();
-  const targets = text.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'));
-  setStatus(status, 'loading', `Scanning ${targets.length} targets`);
-  try {
-    const res = await api('POST', '/scan/bulk', { targets });
-    const ok  = (res.results || []).filter(r => r.status === 'ok').length;
-    setStatus(status, 'ok', `Bulk scan complete: ${ok} of ${targets.length} succeeded`);
-    await loadInventory();
-  } catch (e) {
-    setStatus(status, 'error', e.message);
-  }
+  const lines = (await file.text()).split('\n').filter(l => l.trim() && !l.trim().startsWith('#'));
+  document.getElementById('invTarget').value = lines.join(', ');
+  invRunScan();
 }
 
 // ── CBOM Modal ───────────────────────────────────────────────────
@@ -571,7 +557,7 @@ async function openCBOMModal(id, target) {
   modal.classList.remove('hidden');
   _cbomCache = null; // clear previous
   try {
-    const cbomRaw = await api('GET', `/history/${encodeURIComponent(id)}`);
+    const cbomRaw = await api('GET', `/cbom/${encodeURIComponent(id)}`);
     _cbomCache = cbomRaw; // store for export button
     body.innerHTML = renderCBOMDetail(cbomRaw, target);
   } catch (e) {
@@ -900,28 +886,11 @@ function closeCBOMModal(e) {
 }
 
 // ── Scan list for every role ──────────────────────────────────────
-// GET /history is for admin and auditor only. Viewers instead get the
-// latest result per asset from GET /posture, renamed to the same fields.
-// Those rows carry no scan id, so viewers can't open the full CBOM or the
-// certificate details behind it.
-function canReadHistory() {
-  return !!CURRENT_USER && ['admin', 'auditor'].includes(CURRENT_USER.role);
-}
-
-async function fetchScans() {
-  if (canReadHistory()) return api('GET', '/history');
-  const posture = await api('GET', '/posture');
-  return {
-    scans: (posture.assets || []).map(a => ({
-      id: null,
-      target: a.target,
-      timestamp: a.timestamp,
-      verdict: a.verdict,
-      verdict_label: a.verdict_label,
-      tls_version: a.tls_version,
-      selected_group: a.kem_group,
-    })),
-  };
+// Newest scan of every target the user can see, with certificate and
+// discovery data (GET /assets). Demo guests see only their own scans.
+async function fetchAssets() {
+  const data = await api('GET', '/assets');
+  return data.assets || [];
 }
 
 // ── Audit Log Modal (admin / auditor) ─────────────────────────────
@@ -993,270 +962,144 @@ function downloadAuditCSV() {
   URL.revokeObjectURL(a.href);
 }
 
-// ── PAGE: ASSET DISCOVERY (semi-mock) ────────────────────────────
-const MOCK_DOMAINS = [
-  { date:'03 Mar 2026', domain:'www.cos.pnb.bank.in',     reg:'17 Feb 2005', registrar:'National Internet Exchange of India', company:'PNB' },
-  { date:'17 Oct 2024', domain:'www2.pnbrrbkiosk.in',     reg:'22 Mar 2021', registrar:'National Internet Exchange of India', company:'PNB' },
-  { date:'17 Oct 2024', domain:'upload.pnbuniv.net.in',   reg:'22 Mar 2021', registrar:'National Internet Exchange of India', company:'PNB' },
-  { date:'17 Oct 2024', domain:'postman.pnb.bank.in',     reg:'22 Mar 2021', registrar:'National Internet Exchange of India', company:'PNB' },
-  { date:'17 Nov 2024', domain:'proxy.pnb.bank.in',       reg:'22 Mar 2021', registrar:'National Internet Exchange of India', company:'PNB' },
-  { date:'01 Jan 2026', domain:'api.pnb.bank.in',         reg:'15 Jun 2018', registrar:'NIXI',                                company:'PNB' },
-  { date:'01 Jan 2026', domain:'mobile.pnb.bank.in',      reg:'15 Jun 2018', registrar:'NIXI',                                company:'PNB' },
-];
+// ── PAGE: ASSET DISCOVERY ─────────────────────────────────────────
+// Every row comes from GET /assets: the certificate the server presented and
+// the DNS / HTTP facts collected right after the scan.
+const list = arr => (arr && arr.length) ? arr.map(esc).join('<br>') : '<span class="muted">none</span>';
+const fmtDate = iso => { const t = Date.parse(iso); return Number.isNaN(t) ? '—' : new Date(t).toISOString().slice(0, 10); };
+const dnPart = (dn, key) => ((dn || '').match(new RegExp('(?:^|,)\\s*' + key + '=([^,]+)')) || [])[1] || '';
 
-const MOCK_SSL = [
-  { date:'10 Mar 2026', sha:'b7563b983bf d217d471f60 7c9bbc50903 4a6', from:'08 Feb 2026', cn:'Generic Cert for WF Ovrd', company:'PNB', ca:'Symantac' },
-  { date:'10 Mar 2026', sha:'d8527f5c3e99 b37164a8f327 4a914506c94',   from:'07 Feb 2026', cn:'Generic Cert for WF Ovrd', company:'PNB', ca:'Digi-Cert' },
-  { date:'10 Mar 2026', sha:'Abe3195b867 04f88cb75c7b cd11c69b9e4 93', from:'06 Feb 2026', cn:'Generic Cert for WF Ovrd', company:'PNB', ca:'Entrust' },
-];
+async function loadDiscovery() {
+  const assets = await fetchAssets().catch(() => []);
+  const empty = cols => `<tr><td colspan="${cols}" class="table-empty">No assets yet. Scan a site on the Home page.</td></tr>`;
+  const set = (id, rows, cols) => {
+    document.getElementById(`disc-${id}-body`).innerHTML = rows.length ? rows.join('') : empty(cols);
+    document.getElementById(`disc-count-${id}`).textContent = rows.length;
+  };
 
-const MOCK_IPS = [
-  { date:'05 Mar 2026', ip:'40.104.62.216', ports:'80',     subnet:'103.107.224.0/22', asn:'AS9583', netname:'MSFT',              loc:'—',            company:'Punjab National Bank' },
-  { date:'17 Oct 2024', ip:'40.101.72.212', ports:'80',     subnet:'103.107.224.0/22', asn:'AS9583', netname:'—',               loc:'India',        company:'Punjab National Bank' },
-  { date:'17 Oct 2024', ip:'402.10.1.1',    ports:'80',     subnet:'103.107.224.0/22', asn:'AS9583', netname:'—',               loc:'—',            company:'Punjab National Bank' },
-  { date:'17 Oct 2024', ip:'103.25.151.22', ports:'53,80',  subnet:'103.107.224.0/22', asn:'AS9583', netname:'Quantum-Link-Co', loc:'Nashik, India',company:'Punjab National Bank' },
-  { date:'17 Nov 2024', ip:'181.65.122.92', ports:'80,443', subnet:'103.107.224.0/22', asn:'AS9583', netname:'E2E-Networks-IN', loc:'Chennai, India',company:'Punjab National Bank' },
-  { date:'17 Nov 2024', ip:'20.153.63.72',  ports:'443',    subnet:'103.107.224.0/22', asn:'AS9583', netname:'—',               loc:'Leh, India',   company:'Punjab National Bank' },
-];
+  set('domains', assets.map(a => {
+    const d = a.discovery || {};
+    const names = (a.cert && a.cert.dns_names) || [];
+    const shown = names.slice(0, 6);
+    return `<tr><td class="mono"><strong>${esc(shortHost(a.target))}</strong></td>
+      <td class="mono">${esc(d.zone || '—')}</td>
+      <td class="mono">${list(shown)}${names.length > shown.length ? `<br><span class="muted">and ${names.length - shown.length} more</span>` : ''}</td>
+      <td class="mono">${list(d.nameservers)}</td>
+      <td class="mono">${list(d.mail_servers)}</td></tr>`;
+  }), 5);
 
-const MOCK_SOFTWARE = [
-  { date:'05 Mar 2026', product:'http_server', version:'—',      type:'WebServer', port:443,  host:'49.51.98.173',  company:'PNB' },
-  { date:'17 Oct 2024', product:'http_server', version:'—',      type:'WebServer', port:587,  host:'49.52.123.215', company:'PNB' },
-  { date:'17 Oct 2024', product:'Apache',      version:'—',      type:'WebServer', port:443,  host:'40.59.99.173',  company:'PNB' },
-  { date:'17 Oct 2024', product:'IIS',         version:'10.0',   type:'WebServer', port:80,   host:'40.101.27.212', company:'PNB' },
-  { date:'17 Nov 2024', product:'Microsoft–IIS',version:'10.0',  type:'WebServer', port:80,   host:'401.10.274.14', company:'PNB' },
-  { date:'06 Mar 2006', product:'OpenResty',   version:'1.27.1.1',type:'WebServer',port:2087, host:'66.68.262.93',  company:'PNB' },
-];
+  set('ssl', assets.filter(a => a.cert).map(a => {
+    const c = a.cert;
+    const days = daysUntil(c.valid_to);
+    const cls = days == null ? '' : days <= 30 ? 'risk-high' : days <= 90 ? 'risk-medium' : '';
+    return `<tr><td class="mono"><strong>${esc(shortHost(a.target))}</strong></td>
+      <td class="mono">${esc(dnPart(c.subject, 'CN') || c.subject)}</td>
+      <td>${esc(dnPart(c.issuer, 'O') || dnPart(c.issuer, 'CN') || c.issuer)}<br><span class="muted mono">${esc(dnPart(c.issuer, 'CN'))}</span></td>
+      <td class="mono">${fmtDate(c.valid_from)}</td>
+      <td class="mono ${cls}">${fmtDate(c.valid_to)}${days == null ? '' : `<br><span class="muted">${days < 0 ? 'expired' : `in ${days} days`}</span>`}</td>
+      <td class="mono">${esc(c.public_key_algorithm)} ${c.public_key_size || ''}</td>
+      <td class="mono">${esc(c.signature_algorithm)}</td></tr>`;
+  }), 7);
 
-function loadDiscovery() {
-  // Populate all 4 tables with mock data
-  document.getElementById('disc-domains-body').innerHTML = MOCK_DOMAINS.map(d =>
-    `<tr><td>${d.date}</td><td>${d.domain}</td><td>${d.reg}</td><td>${d.registrar}</td><td>${d.company}</td></tr>`).join('');
-  document.getElementById('disc-ssl-body').innerHTML = MOCK_SSL.map(s =>
-    `<tr><td>${s.date}</td><td class="mono">${s.sha}</td><td>${s.from}</td><td>${s.cn}</td><td>${s.company}</td><td>${s.ca}</td></tr>`).join('');
-  document.getElementById('disc-ip-body').innerHTML = MOCK_IPS.map(i =>
-    `<tr><td>${i.date}</td><td>${i.ip}</td><td>${i.ports}</td><td>${i.subnet}</td><td>${i.asn}</td><td>${i.loc}</td><td>${i.company}</td></tr>`).join('');
-  document.getElementById('disc-software-body').innerHTML = MOCK_SOFTWARE.map(s =>
-    `<tr><td>${s.date}</td><td>${s.product}</td><td>${s.version}</td><td>${s.type}</td><td>${s.port}</td><td>${s.host}</td><td>${s.company}</td></tr>`).join('');
-  initNetworkMap();
+  set('ip', assets.map(a => {
+    const d = a.discovery || {};
+    return `<tr><td class="mono"><strong>${esc(shortHost(a.target))}</strong></td>
+      <td class="mono">${esc(a.ip || '—')}</td>
+      <td class="mono">${list(d.ipv4)}</td>
+      <td class="mono">${list(d.ipv6)}</td></tr>`;
+  }), 4);
+
+  set('software', assets.map(a => {
+    const d = a.discovery || {};
+    return `<tr><td class="mono"><strong>${esc(shortHost(a.target))}</strong></td>
+      <td class="mono">${esc(d.server || '—')}</td>
+      <td class="mono">${esc(d.powered_by || '—')}</td>
+      <td class="mono">${esc(a.alpn || '—')}</td>
+      <td class="mono">${esc(a.tls_version || '—')}</td></tr>`;
+  }), 5);
+
+  discFilterRows();
+  if (document.getElementById('disc-network').classList.contains('active')) initNetworkMap(assets);
 }
 
 function discTab(tab) {
-  document.querySelectorAll('.disc-panel').forEach(p => p.classList.remove('active'));
-  document.querySelectorAll('.disc-tabs .tab-btn').forEach(b => b.classList.remove('active'));
-  document.getElementById('disc-' + tab).classList.add('active');
-  document.getElementById('disc-tab-' + tab).classList.add('active');
-  if (tab === 'network') setTimeout(initNetworkMap, 80); // wait for panel to be visible
+  document.querySelectorAll('.disc-tabs .tab-btn').forEach(b => b.classList.toggle('active', b.id === 'disc-tab-' + tab));
+  document.querySelectorAll('.disc-panel').forEach(p => p.classList.toggle('active', p.id === 'disc-' + tab));
+  if (tab === 'network') fetchAssets().then(initNetworkMap).catch(() => {});
 }
 
-function discFilter(btn, panel, filter) {
-  btn.closest('.filter-row').querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
-  btn.classList.add('active');
+function discFilterRows() {
+  const q = document.getElementById('discSearch').value.toLowerCase();
+  document.querySelectorAll('.disc-panel tbody tr').forEach(tr => {
+    tr.style.display = tr.textContent.toLowerCase().includes(q) ? '' : 'none';
+  });
 }
 
-function discDoSearch() {
-  const q = document.getElementById('discSearch').value.trim();
-  if (q) alert(`Discovery search for "${q}" — in production this queries passive DNS, certificate transparency logs, and Shodan.`);
-}
-
-// ── D3 NETWORK TOPOLOGY GRAPH ─────────────────────────────────────
-let _networkSimulation = null;
-
-async function initNetworkMap() {
+// Force-directed map: zone -> host -> IPs, plus each zone's nameservers.
+// Hosts are coloured by tier; everything else is neutral.
+function initNetworkMap(assets) {
   const svgEl = document.getElementById('networkSVG');
+  const tooltip = document.getElementById('networkTooltip');
   if (!svgEl || !window.d3) return;
-
-  d3.select(svgEl).selectAll('*').remove();
-  if (_networkSimulation) { _networkSimulation.stop(); _networkSimulation = null; }
-
-  const W = svgEl.clientWidth  || 900;
-  const H = svgEl.clientHeight || 500;
   const svg = d3.select(svgEl);
-  const g   = svg.append('g');
+  svg.selectAll('*').remove();
+  const width = svgEl.clientWidth || 900, height = svgEl.clientHeight || 520;
 
-  svg.call(d3.zoom().scaleExtent([0.3, 3]).on('zoom', e => g.attr('transform', e.transform)));
-
-  // Fetch scan history for real PQC colors
-  let scans = [];
-  try { const h = await fetchScans(); scans = h.scans || []; } catch {}
-
-  const nodes = [], links = [], idSet = new Set();
-  const addNode = n => { if (!idSet.has(n.id)) { idSet.add(n.id); nodes.push(n); } };
-
-  // Hub node
-  addNode({ id:'hub', label:'Organisation', type:'hub', r:14, color:'#ededed', info:'Sample organisation hub' });
-
-  // Subnet aggregator
-  addNode({ id:'sn1', label:'103.107.224/22', type:'subnet', r:10, color:TIER.neutral, info:'Main subnet' });
-  links.push({ source:'hub', target:'sn1' });
-
-  // Domain nodes
-  MOCK_DOMAINS.slice(0, 6).forEach(d => {
-    const id = 'dom_' + d.domain;
-    addNode({ id, label: d.domain.replace('www.',''), type:'domain', r:8, color:TIER.neutral, info: 'Registrar: '+d.registrar });
-    links.push({ source:'hub', target: id });
-  });
-
-  // IP nodes with PQC color
-  MOCK_IPS.forEach(ip => {
-    const id = 'ip_' + ip.ip;
-    const match = scans.find(s => (s.target||'').includes(ip.ip));
-    const color = match ? TIER[verdictKey(match.verdict)] : TIER.neutral;
-    addNode({ id, label: ip.ip, type:'ip', r:7, color, info:`Ports: ${ip.ports} | Loc: ${ip.loc}` });
-    links.push({ source:'sn1', target: id });
-  });
-
-  // Scanned external hosts
-  [...new Set(scans.map(s => s.target))].slice(0, 8).forEach(t => {
-    const id = 'ext_' + t;
-    if (idSet.has(id)) return;
-    const s = scans.find(x => x.target === t);
-    addNode({ id, label: t.replace(':443',''), type:'scanned', r:9, color:TIER[verdictKey(s?.verdict)], info:`PQC: ${s?.verdict_label||s?.verdict||'?'}` });
-    links.push({ source:'hub', target: id });
-  });
-
-  // Draw links
-  const link = g.append('g').selectAll('line')
-    .data(links).join('line').attr('class','link');
-
-  // Tooltip
-  const tip = document.getElementById('networkTooltip');
-
-  // Draw nodes
-  const node = g.append('g').selectAll('g')
-    .data(nodes).join('g')
-    .call(d3.drag()
-      .on('start',(e,d)=>{ if(!e.active) sim.alphaTarget(0.3).restart(); d.fx=d.x; d.fy=d.y; })
-      .on('drag', (e,d)=>{ d.fx=e.x; d.fy=e.y; })
-      .on('end',  (e,d)=>{ if(!e.active) sim.alphaTarget(0); d.fx=null; d.fy=null; }))
-    .on('mouseover', (e,d) => {
-      tip.classList.remove('hidden');
-      tip.innerHTML = `<strong>${esc(d.label)}</strong>${esc(d.info||d.type)}`;
-    })
-    .on('mousemove', e => {
-      const r = svgEl.getBoundingClientRect();
-      tip.style.left = (e.clientX - r.left + 14) + 'px';
-      tip.style.top  = (e.clientY - r.top  - 10) + 'px';
-    })
-    .on('mouseout', () => tip.classList.add('hidden'));
-
-  node.append('circle')
-    .attr('r', d => d.r)
-    .attr('fill', d => d.color)
-    .attr('stroke', '#0f0f10')
-    .attr('stroke-width', 2);
-
-  node.append('text').attr('class','node-label')
-    .attr('dy', d => d.r + 11).attr('text-anchor','middle')
-    .text(d => d.label.length > 20 ? d.label.slice(0,18)+'…' : d.label);
+  const nodes = [], links = [], ids = new Set();
+  const add = (id, label, kind, color, info) => { if (!ids.has(id)) { ids.add(id); nodes.push({ id, label, kind, color, info }); } };
+  for (const a of assets) {
+    const host = shortHost(a.target), d = a.discovery || {};
+    add('h:' + host, host, 'host', TIER[tierKey(a.tier)], `${host}: ${a.tier}, ${a.kem_group || 'no group'}, score ${a.score}`);
+    if (d.zone) {
+      add('z:' + d.zone, d.zone, 'zone', TIER.neutral, `Zone ${d.zone}`);
+      links.push({ source: 'z:' + d.zone, target: 'h:' + host });
+      for (const ns of d.nameservers || []) {
+        add('n:' + ns, ns, 'ns', TIER.neutral, `Nameserver for ${d.zone}`);
+        links.push({ source: 'z:' + d.zone, target: 'n:' + ns });
+      }
+    }
+    for (const ip of [...(d.ipv4 || []), ...(d.ipv6 || [])].slice(0, 4)) {
+      add('i:' + ip, ip, 'ip', TIER.neutral, `${ip} (DNS record for ${host})`);
+      links.push({ source: 'h:' + host, target: 'i:' + ip });
+    }
+  }
+  if (!nodes.length) {
+    svg.append('text').attr('x', width / 2).attr('y', height / 2).attr('text-anchor', 'middle')
+      .attr('fill', NEUTRAL_BAR).text('No assets yet. Scan a site on the Home page.');
+    return;
+  }
 
   const sim = d3.forceSimulation(nodes)
-    .force('link',      d3.forceLink(links).id(d=>d.id).distance(d => d.source.type==='hub'?130:80).strength(0.6))
-    .force('charge',    d3.forceManyBody().strength(-300))
-    .force('center',    d3.forceCenter(W/2, H/2))
-    .force('collision', d3.forceCollide(d => d.r + 20))
-    .on('tick', () => {
-      link.attr('x1',d=>d.source.x).attr('y1',d=>d.source.y)
-          .attr('x2',d=>d.target.x).attr('y2',d=>d.target.y);
-      node.attr('transform', d=>`translate(${d.x},${d.y})`);
-    });
-
-  _networkSimulation = sim;
-}
-
-// ── GEOGRAPHIC ASSET DISTRIBUTION MAP ────────────────────────────
-async function initGeoMap() {
-  const wrap = document.getElementById('homeGeoMap');
-  if (!wrap) return;
-
-  // Pull real scan data to augment live counts
-  let scans = [];
-  try { const h = await fetchScans(); scans = h.scans || []; } catch {}
-
-  const liveCounts = { india:0, us:0, eu:0, apac:0 };
-  scans.forEach(s => {
-    const t = (s.target || '').toLowerCase();
-    if (t.includes('pnb') || t.includes('.in') || t.includes('103.') || t.includes('40.1')) liveCounts.india++;
-    else if (t.includes('cloudflare') || t.includes('google') || t.includes('.com')) liveCounts.us++;
+    .force('link', d3.forceLink(links).id(n => n.id).distance(l => l.target.kind === 'ip' ? 50 : 80))
+    .force('charge', d3.forceManyBody().strength(-180))
+    .force('center', d3.forceCenter(width / 2, height / 2))
+    .force('collide', d3.forceCollide(18));
+  const link = svg.append('g').selectAll('line').data(links).join('line')
+    .attr('stroke', 'rgba(237,237,237,0.14)').attr('stroke-width', 1);
+  const node = svg.append('g').selectAll('g').data(nodes).join('g');
+  node.append('circle')
+    .attr('r', n => n.kind === 'host' ? 8 : n.kind === 'zone' ? 6 : 4)
+    .attr('fill', n => n.color);
+  node.filter(n => n.kind !== 'ip').append('text')
+    .attr('x', 12).attr('y', 4).attr('fill', '#a1a1a6').attr('font-size', 11)
+    .attr('font-family', "'Geist Mono', ui-monospace, monospace").text(n => n.label);
+  node.on('mousemove', (e, n) => {
+    tooltip.textContent = n.info;
+    tooltip.style.left = (e.offsetX + 14) + 'px';
+    tooltip.style.top = (e.offsetY + 14) + 'px';
+    tooltip.classList.remove('hidden');
+  }).on('mouseleave', () => tooltip.classList.add('hidden'));
+  node.call(d3.drag()
+    .on('start', (e, n) => { if (!e.active) sim.alphaTarget(0.3).restart(); n.fx = n.x; n.fy = n.y; })
+    .on('drag', (e, n) => { n.fx = e.x; n.fy = e.y; })
+    .on('end', (e, n) => { if (!e.active) sim.alphaTarget(0); n.fx = null; n.fy = null; }));
+  sim.on('tick', () => {
+    link.attr('x1', l => l.source.x).attr('y1', l => l.source.y).attr('x2', l => l.target.x).attr('y2', l => l.target.y);
+    node.attr('transform', n => `translate(${Math.max(10, Math.min(width - 10, n.x))},${Math.max(10, Math.min(height - 10, n.y))})`);
   });
-
-  // ─── CRITICAL FIX: pure SVG viewBox coordinates (0-100 wide, 0-75 tall) ────
-  // NO % suffix — must match the ellipse coordinate system
-  const toX = lon => parseFloat(((lon + 180) / 360 * 100).toFixed(2));
-  const toY = lat => parseFloat(((90 - lat)  / 180 * 75 ).toFixed(2));
-
-  // Merged India into 2 well-separated regions to avoid label collision
-  const locations = [
-    { city:'India (North)', lon: 77.2,  lat: 26.0, base:128, live: liveCounts.india, color:'#D4920E' },
-    { city:'India (South)', lon: 78.5,  lat: 13.5, base: 60, live: 0,                color:'#D4920E' },
-    { city:'Silicon Valley',lon:-121.8, lat: 37.4, base: 22, live: liveCounts.us,    color:'#16A34A' },
-    { city:'Singapore',     lon:103.8,  lat:  1.4, base:  8, live: liveCounts.apac,  color:'#3B82F6' },
-    { city:'London',        lon: -0.8,  lat: 51.5, base:  4, live: liveCounts.eu,    color:'#3B82F6' },
-    { city:'Frankfurt',     lon:  9.5,  lat: 50.0, base:  5, live: 0,                color:'#7C3AED' },
-  ];
-
-  locations.forEach(l => { l.count = l.base + l.live; l.x = toX(l.lon); l.y = toY(l.lat); });
-
-  const maxC   = Math.max(...locations.map(l => l.count));
-  // Radius in viewBox units: India(North) ≈ 2.8, smallest ≈ 0.7
-  const scaleR = c => parseFloat((0.7 + (c / maxC) * 2.1).toFixed(2));
-
-  const bubbles = locations.map(l => {
-    const r  = scaleR(l.count);
-    const tip = `${l.city}: ${l.count} assets${l.live ? ` (incl. ${l.live} live-scanned)` : ''}`;
-    return `
-    <g class="geo-bubble">
-      <title>${tip}</title>
-      <circle cx="${l.x}" cy="${l.y}" r="${r}" fill="#ededed" fill-opacity="0.1" stroke="#ededed" stroke-opacity="0.45" stroke-width="0.15"/>
-      <text x="${l.x}" y="${l.y}" text-anchor="middle" dominant-baseline="central" font-size="1.05" fill="#ededed" font-family="Geist Mono, monospace">${l.count}</text>
-      <text x="${l.x}" y="${l.y + r + 1.5}" text-anchor="middle" font-size="0.9" fill="#85858b" font-family="Geist, sans-serif">${l.city}</text>
-    </g>`;
-  }).join('');
-
-  const total    = locations.reduce((s,l) => s+l.count, 0);
-  const indiaCnt = locations.filter(l => l.city.startsWith('India')).reduce((s,l)=>s+l.count,0);
-  const usCnt    = locations.filter(l => l.city==='Silicon Valley').reduce((s,l)=>s+l.count,0);
-  const euCnt    = locations.filter(l => ['London','Frankfurt'].includes(l.city)).reduce((s,l)=>s+l.count,0);
-  const apacCnt  = locations.filter(l => l.city==='Singapore').reduce((s,l)=>s+l.count,0);
-
-  // Grid lines in raw viewBox coords (no %)
-  const eqY     = toY(0).toFixed(2);
-  const pmX     = toX(0).toFixed(2);
-
-  wrap.innerHTML = `
-    <svg class="geo-svg" viewBox="0 0 100 75" preserveAspectRatio="xMidYMid meet">
-      <rect width="100" height="75" fill="#0f0f10"/>
-
-      <!-- Grid lines — raw viewBox coords -->
-      <line x1="0" y1="${eqY}"  x2="100" y2="${eqY}"  stroke="rgba(237,237,237,0.05)" stroke-width="0.15"/>
-      <line x1="${pmX}" y1="0"  x2="${pmX}" y2="75"    stroke="rgba(237,237,237,0.05)" stroke-width="0.15"/>
-
-      <!-- Continents — viewBox coords, aligned with projection above -->
-      <ellipse cx="21"   cy="31"  rx="11"  ry="12.5" fill="#1b1b1e" stroke="rgba(237,237,237,0.06)" stroke-width="0.2"/><!-- N America -->
-      <ellipse cx="26"   cy="57"  rx="6.5" ry="10"   fill="#1b1b1e" stroke="rgba(237,237,237,0.06)" stroke-width="0.2"/><!-- S America -->
-      <ellipse cx="50"   cy="25"  rx="6.5" ry="6"    fill="#1b1b1e" stroke="rgba(237,237,237,0.06)" stroke-width="0.2"/><!-- Europe -->
-      <ellipse cx="50"   cy="45"  rx="7"   ry="12"   fill="#1b1b1e" stroke="rgba(237,237,237,0.06)" stroke-width="0.2"/><!-- Africa -->
-      <ellipse cx="68"   cy="20"  rx="18"  ry="6.5"  fill="#1b1b1e" stroke="rgba(237,237,237,0.06)" stroke-width="0.2"/><!-- Russia/C Asia -->
-      <ellipse cx="71.5" cy="37"  rx="4.5" ry="8.5"  fill="#1b1b1e" stroke="rgba(237,237,237,0.06)" stroke-width="0.2"/><!-- South Asia / India -->
-      <ellipse cx="81"   cy="44"  rx="3.5" ry="5.5"  fill="#1b1b1e" stroke="rgba(237,237,237,0.06)" stroke-width="0.2"/><!-- SE Asia -->
-      <ellipse cx="83"   cy="27"  rx="6"   ry="7"    fill="#1b1b1e" stroke="rgba(237,237,237,0.06)" stroke-width="0.2"/><!-- East Asia -->
-      <ellipse cx="82.5" cy="60"  rx="5.5" ry="4.5"  fill="#1b1b1e" stroke="rgba(237,237,237,0.06)" stroke-width="0.2"/><!-- Australia -->
-
-      <!-- Asset bubbles -->
-      ${bubbles}
-
-      <!-- Footnote -->
-      <text x="99" y="73.5" text-anchor="end" font-size="0.9" fill="#5c5c63" font-family="Geist, sans-serif">† Base counts from passive discovery + live scans</text>
-    </svg>
-    <div class="geo-stat-overlay">
-      <span>Assets† <span class="mono">${total}</span></span>
-      <span>India <span class="mono">${indiaCnt}</span></span>
-      <span>US <span class="mono">${usCnt}</span></span>
-      <span>EU <span class="mono">${euCnt}</span></span>
-      <span>APAC <span class="mono">${apacCnt}</span></span>
-    </div>`;
 }
 
+// ── PAGE: CBOM ───────────────────────────────────────────────────
 async function loadCBOM() {
   let cbomSum = {};
   try { cbomSum = await api('GET', '/cbom/summary'); } catch {}
@@ -1414,18 +1257,53 @@ async function loadRating() {
 }
 
 // ── PAGE: REPORTING ──────────────────────────────────────────────
-function loadReporting() {
-  // Set default schedule date to 1 month from now
-  const d = new Date(); d.setMonth(d.getMonth() + 1);
-  const dateEl = document.getElementById('schedDate');
-  if (dateEl) dateEl.value = d.toISOString().split('T')[0];
-  if (!document.querySelector('.report-type-card.active')) showReportPanel('exec');
+function loadReporting() {}
+
+// Save a Blob as a download
+function saveFile(name, type, text) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(a.href);
 }
 
-function showReportPanel(type) {
-  document.querySelectorAll('.report-type-card').forEach(c => c.classList.toggle('active', c.dataset.report === type));
-  document.querySelectorAll('.report-panel').forEach(p => p.classList.add('hidden'));
-  document.getElementById('report-' + type).classList.remove('hidden');
+const stamp = () => new Date().toISOString().slice(0, 10);
+
+// Every asset's full CBOM (GET /cbom/:id), bundled into one JSON document
+async function downloadAllCBOMs() {
+  const status = document.getElementById('cbomReportStatus');
+  try {
+    const assets = await fetchAssets();
+    if (!assets.length) { setStatus(status, 'error', 'No assets yet. Scan a site first'); return; }
+    setStatus(status, 'loading', `Collecting ${assets.length} CBOMs`);
+    const cboms = await Promise.all(assets.map(a => api('GET', `/cbom/${encodeURIComponent(a.id)}`)));
+    saveFile(`quantumsentry_cbom_${stamp()}.json`, 'application/json',
+      JSON.stringify({ generated: new Date().toISOString(), assets: cboms }, null, 2));
+    setStatus(status, 'ok', `${cboms.length} CBOMs downloaded`);
+  } catch (e) {
+    setStatus(status, 'error', e.message);
+  }
+}
+
+// One CSV row per asset, from GET /assets
+async function downloadInventoryCSV() {
+  const status = document.getElementById('csvReportStatus');
+  try {
+    const assets = await fetchAssets();
+    if (!assets.length) { setStatus(status, 'error', 'No assets yet. Scan a site first'); return; }
+    const head = ['host', 'ip', 'tls_version', 'key_exchange', 'cipher_suite', 'tier', 'score',
+      'cert_issuer', 'cert_expires', 'server_header', 'scanned_at'];
+    const rows = assets.map(a => [
+      a.target, a.ip, a.tls_version, a.kem_group, a.cipher_suite, a.tier, a.score,
+      a.cert ? a.cert.issuer : '', a.cert ? a.cert.valid_to : '',
+      a.discovery ? a.discovery.server : '', a.timestamp,
+    ].map(csvField).join(','));
+    saveFile(`quantumsentry_inventory_${stamp()}.csv`, 'text/csv', [head.join(','), ...rows].join('\n') + '\n');
+    setStatus(status, 'ok', `${assets.length} assets downloaded`);
+  } catch (e) {
+    setStatus(status, 'error', e.message);
+  }
 }
 
 async function generateExecReport() {
@@ -1572,19 +1450,6 @@ function generateExecPDF(stats, posture, rating) {
   doc.save('QuantumSentry_Executive_Report.pdf');
 }
 
-async function generateOnDemandReport() {
-  const type   = document.getElementById('ondemandType').value;
-  const status = document.getElementById('ondemandStatus');
-  setStatus(status, 'loading', `Generating the ${type} report`);
-  try {
-    // For all on-demand types, generate executive PDF with available data
-    await generateExecReport();
-    setStatus(status, 'ok', 'Report downloaded');
-  } catch (e) {
-    setStatus(status, 'error', e.message);
-  }
-}
-
 // ── Utilities ─────────────────────────────────────────────────────
 function esc(s) {
   if (s == null) return '';
@@ -1606,14 +1471,16 @@ function setStatus(el, type, msg) {
 }
 
 // ── Boot on load ──────────────────────────────────────────────────
+// A saved token (from this page or the story page) reopens that session.
+// Without one, start a guest session straight away, unless the visitor came
+// to sign in (/app#signin) or guests are off on this server.
 (async function init() {
   if (TOKEN) {
-    try {
-      await bootApp();
+    await bootApp();
+    if (CURRENT_USER) {
+      if (location.hash === '#signin' && isGuest()) showLogin();
       return;
-    } catch {
-      TOKEN = '';
-      localStorage.removeItem('qs_token');
     }
   }
+  if (location.hash !== '#signin') await startGuest();
 })();

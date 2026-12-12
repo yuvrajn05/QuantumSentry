@@ -52,7 +52,6 @@
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
   <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></symbol>
-  <symbol id="i-calendar" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
   <symbol id="i-network" viewBox="0 0 24 24"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></symbol>
 </svg>
@@ -72,11 +71,11 @@
       <div id="loginError" class="login-error hidden"></div>
       <button id="loginBtn" class="btn btn-primary btn-block" onclick="doLogin()">Sign in</button>
     </div>
-    <button type="button" class="demo-hint" onclick="fillDemoLogin()">
-      <span>Read-only demo account</span>
-      <span class="mono"><span class="keycap">demo</span> <span class="keycap">QuantumDemo2026</span></span>
+    <button type="button" id="guestBtn" class="demo-hint" onclick="startGuest()">
+      <span>No account? Continue as a guest</span>
+      <span class="muted">You see only the sites you scan</span>
     </button>
-    <p class="login-context">Built for the PSB Cybersecurity Hackathon 2026 (PNB problem statement)</p>
+    <p class="login-context"><a href="/">What is QuantumSentry?</a> Built for the PSB Cybersecurity Hackathon 2026 (PNB problem statement)</p>
   </div>
 </div>
 
@@ -118,6 +117,13 @@
       <!-- Shown only to admin/auditor (the roles allowed to read GET /audit) -->
       <button class="nav-item nav-button hidden" id="sidebarAudit" onclick="openAuditModal()">
         <svg class="icon"><use href="#i-history"/></svg><span>Audit log</span>
+      </button>
+      <a class="nav-item" href="/">
+        <svg class="icon"><use href="#i-info"/></svg><span>About this project</span>
+      </a>
+      <!-- Guests sign in with a real account here; their guest scans stay with the guest token -->
+      <button class="nav-item nav-button hidden" id="sidebarSignin" onclick="showLogin()">
+        <svg class="icon"><use href="#i-logout"/></svg><span>Sign in with an account</span>
       </button>
       <button class="nav-item nav-button" id="sidebarSignout" onclick="doLogout()">
         <svg class="icon"><use href="#i-logout"/></svg><span>Sign out</span>
@@ -170,15 +176,30 @@
         </section>
 
         <div class="home-grid">
-          <div class="card scan-card">
-            <h3 class="card-title">Quick scan</h3>
+          <div class="card scan-card span3">
+            <div class="card-header-row">
+              <h3 class="card-title">Scan sites</h3>
+              <span class="card-note-inline">One or more hosts, separated by spaces, commas or new lines. Up to 20 at once, on port 443.</span>
+            </div>
             <div class="scan-row">
-              <input id="homeTarget" class="input mono" type="text" placeholder="host:port, e.g. google.com:443" />
+              <input id="homeTarget" class="input mono" type="text" placeholder="example.com, another-site.org" spellcheck="false" />
               <button id="homeScanBtn" class="btn btn-primary" onclick="homeRunScan()">Scan</button>
             </div>
+            <div class="example-row">
+              <span class="muted">Load an example set</span>
+              <button type="button" class="chip" onclick="loadExampleSet('tech')">Global tech</button>
+              <button type="button" class="chip" onclick="loadExampleSet('banks')">Indian banks</button>
+              <button type="button" class="chip" onclick="loadExampleSet('gov')">Government sites</button>
+            </div>
             <div id="homeScanStatus" class="scan-status hidden"></div>
-            <p class="card-note">Runs a live TLS handshake and records the protocol, cipher suite, key-exchange group and certificate</p>
+            <div id="homeScanResults" class="scan-results"></div>
           </div>
+
+          <div id="homeEmpty" class="card span3 empty-guide hidden">
+            <h3 class="card-title">Your dashboard is empty</h3>
+            <p>Nothing here is pre-filled. Scan a few sites above and every page fills in from those real handshakes: the score, the posture, the CBOM, the certificates and the DNS records.</p>
+          </div>
+
           <div class="card">
             <h3 class="card-title">Posture of PQC</h3>
             <div id="homePosture"></div>
@@ -187,9 +208,13 @@
             <h3 class="card-title">TLS versions</h3>
             <div id="homeTLS" class="bar-list"></div>
           </div>
+          <div class="card">
+            <h3 class="card-title">Key-exchange groups</h3>
+            <div id="homeKEM" class="bar-list"></div>
+          </div>
 
           <div class="card">
-            <h3 class="card-title">IP version breakdown</h3>
+            <h3 class="card-title">IPv4 and IPv6</h3>
             <div id="homeIPStats"></div>
           </div>
           <div class="card">
@@ -197,18 +222,13 @@
             <div id="homeCertExpiry" class="expiry-list"></div>
           </div>
           <div class="card">
-            <h3 class="card-title">Nameserver records <span class="sample-tag">sample</span></h3>
+            <h3 class="card-title">Nameservers</h3>
             <div class="table-wrap">
               <table class="data-table ns-compact">
-                <thead><tr><th>Domain</th><th>Nameserver</th><th>Type</th></tr></thead>
+                <thead><tr><th>Zone</th><th>Nameserver</th></tr></thead>
                 <tbody id="homeNSBody"></tbody>
               </table>
             </div>
-          </div>
-
-          <div class="card span3">
-            <h3 class="card-title">Geographic asset distribution <span class="sample-tag">sample + live</span></h3>
-            <div id="homeGeoMap" class="geo-map-wrap"></div>
           </div>
 
           <div class="card span3">
@@ -230,16 +250,16 @@
 
         <div class="card mb-4">
           <div class="card-header-row">
-            <h3 class="card-title">Scan new asset</h3>
+            <h3 class="card-title">Scan sites</h3>
             <button class="btn btn-secondary btn-sm" id="scanAllBtn" onclick="invScanAll()">
               <svg class="icon"><use href="#i-refresh"/></svg>Re-scan all
             </button>
           </div>
           <div class="scan-row">
-            <input id="invTarget" class="input mono" type="text" placeholder="host:port" />
-            <button class="btn btn-primary" onclick="invRunScan()"><svg class="icon"><use href="#i-plus"/></svg>Add and scan</button>
-            <label class="btn btn-secondary">
-              <svg class="icon"><use href="#i-upload"/></svg>Bulk CSV
+            <input id="invTarget" class="input mono" type="text" placeholder="example.com, another-site.org" spellcheck="false" />
+            <button class="btn btn-primary" onclick="invRunScan()"><svg class="icon"><use href="#i-plus"/></svg>Scan</button>
+            <label class="btn btn-secondary" title="A text file with one host per line">
+              <svg class="icon"><use href="#i-upload"/></svg>Upload list
               <input type="file" id="invBulkFile" accept=".csv,.txt" hidden onchange="invBulkUpload(event)" />
             </label>
           </div>
@@ -255,11 +275,11 @@
             <table class="data-table" id="invTable">
               <thead>
                 <tr>
-                  <th>Asset</th><th>Last scanned</th><th>TLS</th>
-                  <th>Key exchange</th><th>PQC verdict</th><th>Risk</th><th class="col-action"></th>
+                  <th>Asset</th><th>IP</th><th>TLS</th><th>Key exchange</th><th>Tier</th>
+                  <th class="num">Score</th><th>Certificate expires</th><th>Last scanned</th><th class="col-action"></th>
                 </tr>
               </thead>
-              <tbody id="invTableBody"><tr><td colspan="7" class="table-empty">Loading</td></tr></tbody>
+              <tbody id="invTableBody"><tr><td colspan="9" class="table-empty">Loading</td></tr></tbody>
             </table>
           </div>
         </div>
@@ -269,70 +289,46 @@
       <div id="page-discovery" class="page">
         <div class="note">
           <svg class="icon"><use href="#i-info"/></svg>
-          <span>The Domains, SSL, IP and Software tabs show a sample dataset of what passive DNS, certificate transparency logs and Shodan would return. The network map, and the Inventory, CBOM, Posture and Cyber rating pages, use live scan results.</span>
+          <span>Collected right after each scan: the certificate the server presented, the host's DNS records (A, AAAA, NS, MX) and the HTTP Server header from the IP the scanner connected to.</span>
         </div>
         <div class="search-bar-wrap">
-          <input id="discSearch" class="input" type="text" placeholder="Search domain, URL or IoC" />
-          <button class="btn btn-secondary" onclick="discDoSearch()">Search</button>
+          <input id="discSearch" class="input" type="text" placeholder="Filter by host, issuer, IP, nameserver or software" oninput="discFilterRows()" />
         </div>
         <div class="tab-bar disc-tabs">
-          <button class="tab-btn active" id="disc-tab-domains"  onclick="discTab('domains')">Domains <span class="count">7</span></button>
-          <button class="tab-btn"        id="disc-tab-ssl"      onclick="discTab('ssl')">SSL <span class="count">3</span></button>
-          <button class="tab-btn"        id="disc-tab-ip"       onclick="discTab('ip')">IP and subnets <span class="count">6</span></button>
-          <button class="tab-btn"        id="disc-tab-software" onclick="discTab('software')">Software <span class="count">6</span></button>
+          <button class="tab-btn active" id="disc-tab-domains"  onclick="discTab('domains')">Domains <span class="count" id="disc-count-domains">0</span></button>
+          <button class="tab-btn"        id="disc-tab-ssl"      onclick="discTab('ssl')">Certificates <span class="count" id="disc-count-ssl">0</span></button>
+          <button class="tab-btn"        id="disc-tab-ip"       onclick="discTab('ip')">IP addresses <span class="count" id="disc-count-ip">0</span></button>
+          <button class="tab-btn"        id="disc-tab-software" onclick="discTab('software')">Software <span class="count" id="disc-count-software">0</span></button>
           <button class="tab-btn"        id="disc-tab-network"  onclick="discTab('network')">Network map</button>
         </div>
         <div id="disc-domains" class="disc-panel active">
-          <div class="filter-row">
-            <button class="filter-btn active" onclick="discFilter(this,'domains','new')">New <span class="count">5</span></button>
-            <button class="filter-btn" onclick="discFilter(this,'domains','fp')">False positive <span class="count">10</span></button>
-            <button class="filter-btn" onclick="discFilter(this,'domains','confirmed')">Confirmed <span class="count">2</span></button>
-            <button class="filter-btn" onclick="discFilter(this,'domains','all')">All <span class="count">20</span></button>
-          </div>
           <div class="table-wrap"><table class="data-table"><thead><tr>
-            <th>Detected</th><th>Domain</th><th>Registered</th><th>Registrar</th><th>Company</th>
+            <th>Host</th><th>Zone</th><th>Names on the certificate</th><th>Nameservers</th><th>Mail servers</th>
           </tr></thead><tbody id="disc-domains-body"></tbody></table></div>
         </div>
         <div id="disc-ssl" class="disc-panel">
-          <div class="filter-row">
-            <button class="filter-btn active" onclick="discFilter(this,'ssl','new')">New <span class="count">3</span></button>
-            <button class="filter-btn" onclick="discFilter(this,'ssl','fp')">False or ignored <span class="count">9</span></button>
-            <button class="filter-btn" onclick="discFilter(this,'ssl','confirmed')">Confirmed</button>
-            <button class="filter-btn" onclick="discFilter(this,'ssl','all')">All <span class="count">15</span></button>
-          </div>
           <div class="table-wrap"><table class="data-table"><thead><tr>
-            <th>Detected</th><th>SHA fingerprint</th><th>Valid from</th><th>Common name</th><th>Company</th><th>CA</th>
+            <th>Host</th><th>Subject</th><th>Issuer</th><th>Valid from</th><th>Expires</th><th>Public key</th><th>Signature</th>
           </tr></thead><tbody id="disc-ssl-body"></tbody></table></div>
         </div>
         <div id="disc-ip" class="disc-panel">
-          <div class="filter-row">
-            <button class="filter-btn active" onclick="discFilter(this,'ip','new')">New <span class="count">15</span></button>
-            <button class="filter-btn" onclick="discFilter(this,'ip','fp')">False or ignored <span class="count">10</span></button>
-            <button class="filter-btn" onclick="discFilter(this,'ip','confirmed')">Confirmed <span class="count">9</span></button>
-            <button class="filter-btn" onclick="discFilter(this,'ip','all')">All <span class="count">34</span></button>
-          </div>
           <div class="table-wrap"><table class="data-table"><thead><tr>
-            <th>Detected</th><th>IP address</th><th>Ports</th><th>Subnet</th><th>ASN</th><th>Location</th><th>Company</th>
+            <th>Host</th><th>Scanned IP</th><th>IPv4 records</th><th>IPv6 records</th>
           </tr></thead><tbody id="disc-ip-body"></tbody></table></div>
         </div>
         <div id="disc-software" class="disc-panel">
-          <div class="filter-row">
-            <button class="filter-btn active" onclick="discFilter(this,'software','new')">New <span class="count">10</span></button>
-            <button class="filter-btn" onclick="discFilter(this,'software','fp')">False or ignored <span class="count">6</span></button>
-            <button class="filter-btn" onclick="discFilter(this,'software','confirmed')">Confirmed <span class="count">36</span></button>
-            <button class="filter-btn" onclick="discFilter(this,'software','all')">All <span class="count">52</span></button>
-          </div>
           <div class="table-wrap"><table class="data-table"><thead><tr>
-            <th>Detected</th><th>Product</th><th>Version</th><th>Type</th><th>Port</th><th>Host</th><th>Company</th>
+            <th>Host</th><th>Server header</th><th>X-Powered-By</th><th>ALPN</th><th>TLS</th>
           </tr></thead><tbody id="disc-software-body"></tbody></table></div>
         </div>
         <div id="disc-network" class="disc-panel">
           <div class="network-map-container">
             <div class="network-legend">
-              <span class="nl-item"><i class="dot elite"></i>PQC safe</span>
-              <span class="nl-item"><i class="dot standard"></i>Hybrid PQ</span>
-              <span class="nl-item"><i class="dot legacy"></i>Vulnerable</span>
-              <span class="nl-item"><i class="dot neutral"></i>Domain or IP</span>
+              <span class="nl-item"><i class="dot elite"></i>Elite-PQC</span>
+              <span class="nl-item"><i class="dot standard"></i>Standard</span>
+              <span class="nl-item"><i class="dot legacy"></i>Legacy</span>
+              <span class="nl-item"><i class="dot critical"></i>Critical</span>
+              <span class="nl-item"><i class="dot neutral"></i>Zone, IP or nameserver</span>
             </div>
             <div id="networkTooltip" class="network-tooltip hidden"></div>
             <svg id="networkSVG" class="network-svg"></svg>
@@ -489,106 +485,28 @@
 
       <!-- ═════════════════════════════════════════════════════ REPORTING -->
       <div id="page-reporting" class="page">
-        <div class="report-type-row">
-          <button class="card report-type-card" data-report="exec" onclick="showReportPanel('exec')">
+        <p class="page-lede">Every report is built in your browser from the scans you can see.</p>
+        <div class="report-grid">
+          <div class="card report-card">
             <svg class="icon"><use href="#i-chart"/></svg>
-            <span class="report-type-label">Executive summary</span>
-            <span class="report-type-desc">A two-page PDF of the overall PQC posture</span>
-          </button>
-          <button class="card report-type-card" data-report="scheduled" onclick="showReportPanel('scheduled')">
-            <svg class="icon"><use href="#i-calendar"/></svg>
-            <span class="report-type-label">Scheduled reports</span>
-            <span class="report-type-desc">Recurring reports by email or to a folder</span>
-          </button>
-          <button class="card report-type-card" data-report="ondemand" onclick="showReportPanel('ondemand')">
-            <svg class="icon"><use href="#i-download"/></svg>
-            <span class="report-type-label">On-demand report</span>
-            <span class="report-type-desc">Generate one report now, as PDF or JSON</span>
-          </button>
-        </div>
-
-        <div id="report-exec" class="report-panel hidden">
-          <div class="card">
             <h3 class="card-title">Executive summary</h3>
-            <p class="report-desc">A high-level PDF of the organisation's PQC posture, for board-level presentation.</p>
-            <button class="btn btn-primary" onclick="generateExecReport()"><svg class="icon"><use href="#i-download"/></svg>Generate PDF</button>
+            <p class="report-desc">A two-page PDF: the overall score and tier, the posture split and a per-asset table with recommendations.</p>
+            <button class="btn btn-primary" onclick="generateExecReport()"><svg class="icon"><use href="#i-download"/></svg>Download PDF</button>
             <div id="execReportStatus" class="scan-status hidden"></div>
           </div>
-        </div>
-
-        <div id="report-scheduled" class="report-panel hidden">
-          <div class="card">
-            <div class="sched-header">
-              <h3 class="card-title">Scheduled reports</h3>
-              <label class="toggle-label"><input type="checkbox" id="schedEnabled" checked /><span class="toggle-slider"></span>Schedule on</label>
-            </div>
-            <div class="sched-grid">
-              <div class="sched-col">
-                <label class="field-label">Report type</label>
-                <select class="input" id="schedType">
-                  <option>Executive summary</option>
-                  <option>CBOM</option>
-                  <option>Posture of PQC</option>
-                  <option>Cyber rating</option>
-                </select>
-                <label class="field-label">Frequency</label>
-                <select class="input" id="schedFreq">
-                  <option>Weekly</option><option>Monthly</option><option>Daily</option>
-                </select>
-                <label class="field-label">Assets</label>
-                <select class="input"><option>All assets</option></select>
-                <label class="field-label">Sections</label>
-                <div class="checkbox-row">
-                  <label><input type="checkbox" checked /> Discovery</label>
-                  <label><input type="checkbox" checked /> Inventory</label>
-                  <label><input type="checkbox" checked /> CBOM</label>
-                  <label><input type="checkbox" checked /> PQC posture</label>
-                  <label><input type="checkbox" checked /> Cyber rating</label>
-                </div>
-              </div>
-              <div class="sched-col">
-                <label class="field-label" for="schedDate">Date</label>
-                <input class="input" type="date" id="schedDate" />
-                <label class="field-label" for="schedTime">Time <span class="muted">Asia/Kolkata</span></label>
-                <input class="input" type="time" id="schedTime" value="09:00" />
-                <label class="field-label">Delivery</label>
-                <label class="check-line"><input type="checkbox" checked /> Email <input class="input input-sm" type="text" placeholder="executives@org.com" /></label>
-                <label class="check-line"><input type="checkbox" checked /> Save to <code>/Reports/Quarterly/</code></label>
-                <label class="check-line"><input type="checkbox" /> Download link</label>
-                <button class="btn btn-primary mt-3" onclick="alert('Schedule saved (demo only: nothing is sent).')">Save schedule</button>
-              </div>
-            </div>
+          <div class="card report-card">
+            <svg class="icon"><use href="#i-layers"/></svg>
+            <h3 class="card-title">Full CBOM</h3>
+            <p class="report-desc">Every asset's complete cryptographic bill of materials (protocol, cipher, group, certificate, keys) as one JSON file.</p>
+            <button class="btn btn-secondary" onclick="downloadAllCBOMs()"><svg class="icon"><use href="#i-download"/></svg>Download JSON</button>
+            <div id="cbomReportStatus" class="scan-status hidden"></div>
           </div>
-        </div>
-
-        <div id="report-ondemand" class="report-panel hidden">
-          <div class="card">
-            <h3 class="card-title">On-demand report</h3>
-            <div class="sched-grid">
-              <div class="sched-col">
-                <label class="field-label">Report type</label>
-                <select class="input" id="ondemandType">
-                  <option value="executive">Executive summary</option>
-                  <option value="cbom">CBOM</option>
-                  <option value="posture">Posture of PQC</option>
-                  <option value="rating">Cyber rating</option>
-                </select>
-                <label class="field-label">File format</label>
-                <select class="input"><option>PDF</option><option>JSON</option></select>
-                <label class="check-line"><input type="checkbox" checked /> Include charts</label>
-                <label class="check-line"><input type="checkbox" /> Password protect</label>
-              </div>
-              <div class="sched-col">
-                <label class="field-label">Delivery</label>
-                <label class="check-line"><input type="checkbox" checked id="ondemandEmail" /> Send by email</label>
-                <input class="input" type="text" placeholder="Email addresses" />
-                <label class="check-line"><input type="checkbox" checked /> Save to <code>/Reports/OnDemand/</code></label>
-                <label class="check-line"><input type="checkbox" /> Download link</label>
-                <label class="check-line"><input type="checkbox" /> Slack notification</label>
-                <button class="btn btn-primary mt-3" onclick="generateOnDemandReport()"><svg class="icon"><use href="#i-download"/></svg>Generate report</button>
-              </div>
-            </div>
-            <div id="ondemandStatus" class="scan-status hidden"></div>
+          <div class="card report-card">
+            <svg class="icon"><use href="#i-server"/></svg>
+            <h3 class="card-title">Asset inventory</h3>
+            <p class="report-desc">One row per asset: host, IP, TLS version, key exchange, tier, score, certificate issuer and expiry, server software.</p>
+            <button class="btn btn-secondary" onclick="downloadInventoryCSV()"><svg class="icon"><use href="#i-download"/></svg>Download CSV</button>
+            <div id="csvReportStatus" class="scan-status hidden"></div>
           </div>
         </div>
       </div>
