@@ -149,8 +149,8 @@ Hybrid means X25519 and ML-KEM-768 combined, so an attacker has to break both. T
 
 | Module | Coverage | Notes |
 |---|---|---|
-| backend | 74.9% | `go test -race -cover ./...` |
-| scanner | 36.9% | the rest is live capture and networking, which unit tests don't reach; the benchmark runs above exercise it end to end |
+| backend | 80.2% | `go test -race -cover ./...` (measured 17 Dec 2026) |
+| scanner | 36.1% | the rest is live capture and networking, which unit tests don't reach; the benchmark runs above exercise it end to end |
 | scanner/cbom | 67.8% | |
 
 The ClientHello parsers handle untrusted bytes off the wire, so they are fuzzed. A 2-minute local run executed 9,430,519 inputs without a crash, and CI fuzzes for 30 s on every push. The first fuzz run found a real out-of-bounds read within a second, which is fixed. The crashing input is kept in `testdata/fuzz/` as a regression test.
